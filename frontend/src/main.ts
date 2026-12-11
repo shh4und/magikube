@@ -2,12 +2,18 @@ import './styles.css';
 import { api, ApiError, type DailyView } from './api';
 import { CubeEngine } from './cube/CubeEngine';
 import { InputController } from './cube/InputController';
-import { inverseMove } from './cube/notation';
+import { type CubeMode, type CubeSize, generateLocalScramble, inverseMove } from './cube/notation';
 import { haptic, initTelegram, setClosingConfirmation } from './telegram';
 import { $, formatCountdown, formatDate, formatTime } from './ui/format';
+import { refreshIcons } from './ui/icons';
 import { LeaderboardView } from './ui/leaderboard';
 
 const SYNC_INTERVAL_MS = 5000;
+type PlayMode = 'daily' | 'training';
+
+function modeToSize(mode: CubeMode): CubeSize {
+  return mode === '2x2' ? 2 : 3;
+}
 
 class App {
   private engine: CubeEngine;
@@ -19,6 +25,7 @@ class App {
   private statusEl = $('status-line');
   private movesEl = $('moves');
   private undoBtn = $<HTMLButtonElement>('btn-undo');
+  private scrambleBtn = $<HTMLButtonElement>('btn-scramble');
   private overlay = $('overlay');
   private overlayTitle = $('overlay-title');
   private overlayText = $('overlay-text');
@@ -26,6 +33,9 @@ class App {
   private overlayAction = $<HTMLButtonElement>('overlay-action');
   private overlaySecondary = $<HTMLButtonElement>('overlay-secondary');
   private toastEl = $('toast');
+
+  private cubeMode: CubeMode = '3x3';
+  private playMode: PlayMode = 'daily';
 
   private daily: DailyView | null = null;
   private moves: string[] = [];
@@ -40,17 +50,26 @@ class App {
   private toastTimer = 0;
   private guardPushed = false;
 
+  // Estado do modo treino
+  private trainingStartedAt = 0;
+
   constructor() {
     const canvas = $<HTMLCanvasElement>('scene');
-    this.engine = new CubeEngine(canvas);
+    this.engine = new CubeEngine(canvas, modeToSize(this.cubeMode));
     this.input = new InputController(canvas, this.engine);
 
     this.input.onMove = (move) => this.applyPlayerMove(move);
     this.engine.onIdle = () => this.onCubeIdle();
 
     this.undoBtn.addEventListener('click', () => this.undo());
+    this.scrambleBtn.addEventListener('click', () => this.startTraining());
     $('btn-camera').addEventListener('click', () => this.engine.resetCamera());
-    $('btn-board').addEventListener('click', () => this.board.open());
+    $('btn-board').addEventListener('click', () => this.board.open(undefined, this.cubeMode));
+
+    $('play-daily').addEventListener('click', () => void this.setPlayMode('daily'));
+    $('play-training').addEventListener('click', () => void this.setPlayMode('training'));
+    $('size-3x3').addEventListener('click', () => void this.setCubeMode('3x3'));
+    $('size-2x2').addEventListener('click', () => void this.setCubeMode('2x2'));
 
     window.setInterval(() => void this.syncIfDirty(), SYNC_INTERVAL_MS);
     document.addEventListener('visibilitychange', () => {
@@ -58,35 +77,113 @@ class App {
     });
     window.addEventListener('pagehide', () => this.pauseOnExit());
     window.addEventListener('beforeunload', (e) => {
-      if (this.isPlaying()) {
+      if (this.isPlayingDaily()) {
         this.pauseOnExit();
         e.preventDefault();
       }
     });
     window.addEventListener('popstate', () => {
-      if (this.isPlaying()) {
+      if (this.isPlayingDaily()) {
         this.guardPushed = false;
         void this.pauseAndConfirmExit();
       }
     });
+
+    refreshIcons();
   }
 
-  private isPlaying(): boolean {
-    return Boolean(this.daily && this.daily.attempt && !this.solved && !this.paused && !this.submitting);
+  private isPlayingDaily(): boolean {
+    return (
+      this.playMode === 'daily' &&
+      Boolean(this.daily && this.daily.attempt && !this.solved && !this.paused && !this.submitting)
+    );
   }
 
   async boot(): Promise<void> {
     initTelegram();
+    if (this.playMode === 'training') {
+      this.startTraining();
+      return;
+    }
+    await this.loadDailyMode();
+  }
+
+  private async setPlayMode(mode: PlayMode): Promise<void> {
+    if (this.playMode === mode) return;
+    if (this.isPlayingDaily()) this.pauseOnExit();
+    this.playMode = mode;
+    $('play-daily').classList.toggle('active', mode === 'daily');
+    $('play-training').classList.toggle('active', mode === 'training');
+    this.scrambleBtn.classList.toggle('hidden', mode !== 'training');
+
+    if (mode === 'training') {
+      this.startTraining();
+    } else {
+      await this.loadDailyMode();
+    }
+  }
+
+  private async setCubeMode(mode: CubeMode): Promise<void> {
+    if (this.cubeMode === mode) return;
+    if (this.isPlayingDaily()) this.pauseOnExit();
+    this.cubeMode = mode;
+    $('size-3x3').classList.toggle('active', mode === '3x3');
+    $('size-2x2').classList.toggle('active', mode === '2x2');
+
+    this.engine.setSize(modeToSize(mode));
+    if (this.playMode === 'training') {
+      this.startTraining();
+    } else {
+      await this.loadDailyMode();
+    }
+  }
+
+  // ---------- Modo Treino ----------
+
+  private startTraining(): void {
+    this.stopTimer();
+    this.hideOverlay();
+    setClosingConfirmation(false);
+
+    const size = modeToSize(this.cubeMode);
+    const scramble = generateLocalScramble(size);
+    this.moves = [];
+    this.solved = false;
+    this.paused = false;
+    this.dirty = false;
+    this.trainingStartedAt = 0;
+    this.elapsedMs = 0;
+
+    this.engine.reset();
+    this.engine.applyInstant(scramble);
+    this.input.enabled = true;
+
+    this.dayLabelEl.textContent = `Treino ${this.cubeMode}`;
+    this.statusEl.textContent = 'Gire para iniciar';
+    this.timerEl.textContent = formatTime(0);
+    this.updateHud();
+  }
+
+  // ---------- Modo Diário ----------
+
+  private async loadDailyMode(): Promise<void> {
+    const targetMode = this.cubeMode;
+    this.stopTimer();
+    this.input.enabled = false;
+    this.dayLabelEl.textContent = `Desafio ${targetMode}`;
+    this.statusEl.textContent = 'Carregando…';
     try {
-      const view = await api.daily();
+      const view = await api.daily(targetMode);
+      if (this.playMode !== 'daily' || this.cubeMode !== targetMode) return;
       this.loadDaily(view);
     } catch (e) {
+      if (this.playMode !== 'daily' || this.cubeMode !== targetMode) return;
       const msg = e instanceof ApiError && e.status === 401
         ? 'Abra este jogo pelo bot do Telegram (ou use ?dev=1 em modo DEV).'
         : (e as Error).message;
       this.showOverlay('Não foi possível conectar', msg, [], 'Tentar novamente', () => {
         this.hideOverlay();
-        void this.boot();
+        void this.loadDailyMode();
       });
     }
   }
@@ -94,15 +191,15 @@ class App {
   private loadDaily(view: DailyView): void {
     this.daily = view;
     this.serverOffsetMs = view.server_now - Date.now();
-    this.dayLabelEl.textContent = `Desafio ${formatDate(view.date)}`;
+    this.dayLabelEl.textContent = `${view.mode} • ${formatDate(view.date)}`;
     this.statusEl.textContent = `${view.solved_count}/${view.players} resolveram`;
 
     if (!view.attempt) {
-      // Ainda não iniciou: mostra cubo resolvido girando de leve sob o convite.
       this.engine.reset();
       this.input.enabled = false;
       this.solved = false;
       this.moves = [];
+      this.timerEl.textContent = formatTime(0);
       this.updateHud();
       const resetIn = formatCountdown(view.ends_at - view.server_now);
       const stats = [
@@ -114,13 +211,13 @@ class App {
         stats.push({ label: 'Rank geral', value: `#${view.global_rank} (${view.total_points} pts)` });
       }
       this.showOverlay(
-        'Cubo 3x3',
+        `Desafio Diário ${view.mode}`,
         'Todos recebem o mesmo embaralhamento nesta rodada. Se não terminar antes do próximo reset, sua proximidade vira pontos no rank geral.',
         stats,
         'Iniciar desafio',
         () => void this.startChallenge(),
         'Ver ranking',
-        () => this.board.open(),
+        () => this.board.open(undefined, this.cubeMode),
       );
       return;
     }
@@ -131,7 +228,7 @@ class App {
   private async startChallenge(): Promise<void> {
     this.overlayAction.disabled = true;
     try {
-      const view = await api.start();
+      const view = await api.start(this.cubeMode);
       this.hideOverlay();
       this.loadDaily(view);
     } catch (e) {
@@ -201,7 +298,7 @@ class App {
     if (!this.daily) return;
     this.overlayAction.disabled = true;
     try {
-      const view = await api.resume(this.daily.date);
+      const view = await api.resume(this.daily.date, this.cubeMode);
       this.loadDaily(view);
     } catch (e) {
       this.toast((e as Error).message);
@@ -214,7 +311,7 @@ class App {
     if (!this.daily) return;
     this.overlaySecondary.disabled = true;
     try {
-      const view = await api.reset(this.daily.date);
+      const view = await api.reset(this.daily.date, this.cubeMode);
       this.loadDaily(view);
     } catch (e) {
       this.toast((e as Error).message);
@@ -230,10 +327,10 @@ class App {
   }
 
   private async pauseAndConfirmExit(): Promise<void> {
-    if (!this.daily || !this.isPlaying()) return;
+    if (!this.daily || !this.isPlayingDaily()) return;
     this.pauseLocally();
     try {
-      await api.pause(this.daily.date, this.moves);
+      await api.pause(this.daily.date, this.cubeMode, this.moves);
     } catch {
       // mantém estado pausado localmente mesmo se a rede falhar
     }
@@ -256,8 +353,13 @@ class App {
 
   private applyPlayerMove(move: string): void {
     if (!this.input.enabled || this.solved || this.submitting) return;
+    if (this.playMode === 'training' && this.trainingStartedAt === 0) {
+      this.trainingStartedAt = performance.now();
+      this.statusEl.textContent = 'Resolvendo…';
+      this.startTrainingTimer();
+    }
     this.moves.push(move);
-    this.dirty = true;
+    if (this.playMode === 'daily') this.dirty = true;
     this.engine.enqueue(move);
     haptic('move');
     this.updateHud();
@@ -266,7 +368,7 @@ class App {
   private undo(): void {
     if (!this.input.enabled || this.solved || this.submitting || this.moves.length === 0) return;
     const last = this.moves.pop()!;
-    this.dirty = true;
+    if (this.playMode === 'daily') this.dirty = true;
     this.engine.enqueue(inverseMove(last));
     haptic('move');
     this.updateHud();
@@ -274,7 +376,36 @@ class App {
 
   private onCubeIdle(): void {
     if (!this.input.enabled || this.solved || this.submitting) return;
-    if (this.engine.isSolved()) void this.submitSolution();
+    if (!this.engine.isSolved()) return;
+
+    if (this.playMode === 'training') {
+      this.finishTraining();
+    } else {
+      void this.submitSolution();
+    }
+  }
+
+  private finishTraining(): void {
+    this.solved = true;
+    this.input.enabled = false;
+    this.stopTimer();
+    const totalMs = this.trainingStartedAt > 0 ? Math.round(performance.now() - this.trainingStartedAt) : 0;
+    this.timerEl.textContent = formatTime(totalMs);
+    this.statusEl.textContent = 'Treino concluído';
+    this.updateHud();
+    haptic('success');
+    this.showOverlay(
+      `Treino ${this.cubeMode} concluído!`,
+      'Ótima resolução! Você pode embaralhar novamente para continuar praticando.',
+      [
+        { label: 'Tempo', value: formatTime(totalMs) },
+        { label: 'Movimentos', value: String(this.moves.length) },
+      ],
+      'Novo embaralhamento',
+      () => this.startTraining(),
+      'Ver cubo',
+      () => this.hideOverlay(),
+    );
   }
 
   private async submitSolution(): Promise<void> {
@@ -283,7 +414,7 @@ class App {
     this.input.enabled = false;
     this.stopTimer();
     try {
-      const res = await api.submit(this.daily.date, this.moves);
+      const res = await api.submit(this.daily.date, this.cubeMode, this.moves);
       this.solved = true;
       this.dirty = false;
       setClosingConfirmation(false);
@@ -308,13 +439,13 @@ class App {
       { label: 'Posição hoje', value: dailyRank > 0 ? `#${dailyRank}` : '—' },
     ];
     this.showOverlay(
-      'Cubo resolvido!',
+      `Cubo ${this.cubeMode} resolvido!`,
       'Seu tempo já está no ranking da rodada. Os pontos são consolidados no rank geral quando o tempo zerar.',
       stats,
       'Ver ranking de hoje',
       () => {
         this.hideOverlay();
-        this.board.open('daily');
+        this.board.open('daily', this.cubeMode);
       },
       'Ver cubo',
       () => this.hideOverlay(),
@@ -322,10 +453,10 @@ class App {
   }
 
   private async syncIfDirty(): Promise<void> {
-    if (!this.dirty || !this.daily || this.solved || this.submitting) return;
+    if (this.playMode !== 'daily' || !this.dirty || !this.daily || this.solved || this.submitting) return;
     this.dirty = false;
     try {
-      await api.sync(this.daily.date, this.moves);
+      await api.sync(this.daily.date, this.cubeMode, this.moves);
     } catch {
       this.dirty = true;
     }
@@ -346,10 +477,10 @@ class App {
   }
 
   private pauseOnExit(): void {
-    if (!this.daily || !this.isPlaying()) return;
+    if (!this.daily || !this.isPlayingDaily()) return;
     this.pauseLocally();
     this.dirty = false;
-    void api.pause(this.daily.date, this.moves, true).catch(() => {
+    void api.pause(this.daily.date, this.cubeMode, this.moves, true).catch(() => {
       this.dirty = true;
     });
   }
@@ -359,10 +490,20 @@ class App {
     this.undoBtn.disabled = !this.input.enabled || this.solved || this.moves.length === 0;
   }
 
+  private startTrainingTimer(): void {
+    this.stopTimer();
+    const tick = () => {
+      if (this.solved || this.playMode !== 'training') return;
+      this.timerEl.textContent = formatTime(performance.now() - this.trainingStartedAt);
+      this.timerRaf = requestAnimationFrame(tick);
+    };
+    this.timerRaf = requestAnimationFrame(tick);
+  }
+
   private startTimer(): void {
     this.stopTimer();
     const tick = () => {
-      if (this.solved || this.paused) return;
+      if (this.solved || this.paused || this.playMode !== 'daily') return;
       const active = this.resumedAt > 0 ? Math.max(0, Date.now() + this.serverOffsetMs - this.resumedAt) : 0;
       this.timerEl.textContent = formatTime(this.elapsedMs + active);
       this.timerRaf = requestAnimationFrame(tick);

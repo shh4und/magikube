@@ -1,3 +1,4 @@
+import type { CubeMode } from './cube/notation';
 import { tg } from './telegram';
 
 export interface AttemptView {
@@ -13,6 +14,7 @@ export interface AttemptView {
 
 export interface DailyView {
   date: string;
+  mode: CubeMode;
   server_now: number;
   ends_at: number;
   scramble?: string[];
@@ -43,6 +45,7 @@ export interface LeaderboardEntry {
 
 export interface Leaderboard {
   date?: string;
+  mode: CubeMode;
   entries: LeaderboardEntry[];
   my_rank: number;
 }
@@ -82,15 +85,16 @@ async function request<T>(method: string, path: string, body?: unknown, keepaliv
 }
 
 export const api = {
-  daily: () => request<DailyView>('GET', '/api/daily'),
-  start: () => request<DailyView>('POST', '/api/daily/start'),
-  sync: (date: string, moves: string[], keepalive = false) =>
-    request<{ ok: boolean }>('POST', '/api/daily/sync', { date, moves }, keepalive),
-  pause: (date: string, moves: string[], keepalive = false) =>
-    request<{ ok: boolean }>('POST', '/api/daily/pause', { date, moves }, keepalive),
-  resume: (date: string) => request<DailyView>('POST', '/api/daily/resume', { date }),
-  reset: (date: string) => request<DailyView>('POST', '/api/daily/reset', { date }),
-  submit: (date: string, moves: string[]) => request<SubmitResult>('POST', '/api/daily/submit', { date, moves }),
-  dailyBoard: () => request<Leaderboard>('GET', '/api/leaderboard/daily?limit=50'),
-  globalBoard: () => request<Leaderboard>('GET', '/api/leaderboard/global?limit=50'),
+  daily: (mode: CubeMode) => request<DailyView>('GET', `/api/daily?mode=${mode}`),
+  start: (mode: CubeMode) => request<DailyView>('POST', `/api/daily/start?mode=${mode}`),
+  sync: (date: string, mode: CubeMode, moves: string[], keepalive = false) =>
+    request<{ ok: boolean }>('POST', '/api/daily/sync', { date, mode, moves }, keepalive),
+  pause: (date: string, mode: CubeMode, moves: string[], keepalive = false) =>
+    request<{ ok: boolean }>('POST', '/api/daily/pause', { date, mode, moves }, keepalive),
+  resume: (date: string, mode: CubeMode) => request<DailyView>('POST', '/api/daily/resume', { date, mode }),
+  reset: (date: string, mode: CubeMode) => request<DailyView>('POST', '/api/daily/reset', { date, mode }),
+  submit: (date: string, mode: CubeMode, moves: string[]) =>
+    request<SubmitResult>('POST', '/api/daily/submit', { date, mode, moves }),
+  dailyBoard: (mode: CubeMode) => request<Leaderboard>('GET', `/api/leaderboard/daily?mode=${mode}&limit=50`),
+  globalBoard: (mode: CubeMode) => request<Leaderboard>('GET', `/api/leaderboard/global?mode=${mode}&limit=50`),
 };

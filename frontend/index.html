@@ -11,36 +11,77 @@
   </head>
   <body>
     <div id="app">
+      <div class="ambient-glow" aria-hidden="true"></div>
       <canvas id="scene"></canvas>
 
       <header class="hud">
-        <div class="hud-item">
-          <span class="hud-label">Tempo</span>
-          <span id="timer" class="hud-value mono">0:00.0</span>
+        <div class="hud-top">
+          <div class="hud-metric">
+            <span class="hud-label">Tempo</span>
+            <span id="timer" class="hud-value mono">0:00.0</span>
+          </div>
+
+          <div class="hud-center">
+            <span class="hud-label" id="day-label">Desafio diário</span>
+            <span class="hud-value small" id="status-line">Carregando…</span>
+          </div>
+
+          <div class="hud-metric hud-right">
+            <span class="hud-label">Movimentos</span>
+            <span id="moves" class="hud-value mono">0</span>
+          </div>
         </div>
-        <div class="hud-item hud-center">
-          <span class="hud-label" id="day-label">Desafio diário</span>
-          <span class="hud-value small" id="status-line">Carregando…</span>
-        </div>
-        <div class="hud-item hud-right">
-          <span class="hud-label">Movimentos</span>
-          <span id="moves" class="hud-value mono">0</span>
+
+        <div class="mode-bar">
+          <div class="segmented" role="group" aria-label="Tipo de jogo">
+            <button id="play-daily" class="seg-btn active" data-play="daily">
+              <i data-lucide="calendar"></i>
+              <span>Diário</span>
+            </button>
+            <button id="play-training" class="seg-btn" data-play="training">
+              <i data-lucide="dumbbell"></i>
+              <span>Treino</span>
+            </button>
+          </div>
+
+          <div class="segmented" role="group" aria-label="Tamanho do cubo">
+            <button id="size-3x3" class="seg-btn active" data-size="3x3">3×3</button>
+            <button id="size-2x2" class="seg-btn" data-size="2x2">2×2</button>
+          </div>
         </div>
       </header>
 
       <nav class="toolbar">
-        <button id="btn-undo" class="tool" disabled aria-label="Desfazer">↶<span>Desfazer</span></button>
-        <button id="btn-camera" class="tool" aria-label="Centralizar câmera">⟲<span>Câmera</span></button>
-        <button id="btn-board" class="tool" aria-label="Ranking">🏆<span>Ranking</span></button>
+        <button id="btn-undo" class="tool" disabled aria-label="Desfazer">
+          <i data-lucide="undo-2"></i>
+          <span>Desfazer</span>
+        </button>
+        <button id="btn-scramble" class="tool hidden" aria-label="Novo embaralhamento">
+          <i data-lucide="shuffle"></i>
+          <span>Embaralhar</span>
+        </button>
+        <button id="btn-camera" class="tool" aria-label="Centralizar câmera">
+          <i data-lucide="rotate-ccw"></i>
+          <span>Câmera</span>
+        </button>
+        <button id="btn-board" class="tool" aria-label="Ranking">
+          <i data-lucide="trophy"></i>
+          <span>Ranking</span>
+        </button>
       </nav>
 
       <section id="overlay" class="overlay hidden">
         <div class="card">
+          <div class="card-badge" id="overlay-badge">
+            <i data-lucide="sparkles"></i>
+          </div>
           <h1 id="overlay-title"></h1>
           <p id="overlay-text"></p>
           <div id="overlay-stats" class="stats"></div>
-          <button id="overlay-action" class="primary"></button>
-          <button id="overlay-secondary" class="secondary hidden"></button>
+          <div class="card-actions">
+            <button id="overlay-action" class="primary"></button>
+            <button id="overlay-secondary" class="secondary hidden"></button>
+          </div>
         </div>
       </section>
 
@@ -50,7 +91,15 @@
             <button class="tab active" data-tab="daily">Hoje</button>
             <button class="tab" data-tab="global">Geral</button>
           </div>
-          <button id="board-close" class="icon" aria-label="Fechar">✕</button>
+          <div class="board-right">
+            <div class="segmented compact">
+              <button class="seg-btn board-mode active" data-mode="3x3">3×3</button>
+              <button class="seg-btn board-mode" data-mode="2x2">2×2</button>
+            </div>
+            <button id="board-close" class="icon-btn" aria-label="Fechar">
+              <i data-lucide="x"></i>
+            </button>
+          </div>
         </div>
         <ol id="board-list" class="board-list"></ol>
         <div id="board-footer" class="board-footer"></div>
