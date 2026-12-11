@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
+    <title>Cubo Diário</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="scene"></canvas>
+
+      <header class="hud">
+        <div class="hud-item">
+          <span class="hud-label">Tempo</span>
+          <span id="timer" class="hud-value mono">0:00.0</span>
+        </div>
+        <div class="hud-item hud-center">
+          <span class="hud-label" id="day-label">Desafio diário</span>
+          <span class="hud-value small" id="status-line">Carregando…</span>
+        </div>
+        <div class="hud-item hud-right">
+          <span class="hud-label">Movimentos</span>
+          <span id="moves" class="hud-value mono">0</span>
+        </div>
+      </header>
+
+      <nav class="toolbar">
+        <button id="btn-undo" class="tool" disabled aria-label="Desfazer">↶<span>Desfazer</span></button>
+        <button id="btn-camera" class="tool" aria-label="Centralizar câmera">⟲<span>Câmera</span></button>
+        <button id="btn-board" class="tool" aria-label="Ranking">🏆<span>Ranking</span></button>
+      </nav>
+
+      <section id="overlay" class="overlay hidden">
+        <div class="card">
+          <h1 id="overlay-title"></h1>
+          <p id="overlay-text"></p>
+          <div id="overlay-stats" class="stats"></div>
+          <button id="overlay-action" class="primary"></button>
+          <button id="overlay-secondary" class="secondary hidden"></button>
+        </div>
+      </section>
+
+      <section id="board" class="drawer hidden" aria-hidden="true">
+        <div class="drawer-header">
+          <div class="tabs">
+            <button class="tab active" data-tab="daily">Hoje</button>
+            <button class="tab" data-tab="global">Geral</button>
+          </div>
+          <button id="board-close" class="icon" aria-label="Fechar">✕</button>
+        </div>
+        <ol id="board-list" class="board-list"></ol>
+        <div id="board-footer" class="board-footer"></div>
+      </section>
+
+      <div id="toast" class="toast hidden"></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
