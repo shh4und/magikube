@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "lucide": "^1.90.0",
     "three": "^0.187.0"
   },
   "devDependencies": {
