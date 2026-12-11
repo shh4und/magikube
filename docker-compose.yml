@@ -6,6 +6,6 @@ services:
     env_file:
       - .env
     ports:
-      - "127.0.0.1:8085:8080"
+      - "127.0.0.1:8087:8080"
     volumes:
       - ./data:/data
