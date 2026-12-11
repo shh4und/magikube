@@ -155,6 +155,46 @@ func TestDailyFlow(t *testing.T) {
 	}
 }
 
+func TestTwoHourReset(t *testing.T) {
+	ctx := context.Background()
+	store, err := storage.Open(ctx, filepath.Join(t.TempDir(), "2h.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	loc, _ := time.LoadLocation("America/Sao_Paulo")
+	svc := NewService(store, Options{
+		Location:      loc,
+		ResetInterval: 2 * time.Hour,
+		ScrambleSeed:  []byte("test-2h"),
+		SolverBudget:  200 * time.Millisecond,
+	})
+	clock := time.Date(2026, 12, 11, 15, 30, 0, 0, loc)
+	svc.now = func() time.Time { return clock }
+
+	if got := svc.Today(); got != "2026-12-11T14:00" {
+		t.Fatalf("esperava 2026-12-11T14:00, got %s", got)
+	}
+	if nr := svc.NextReset(); nr.Hour() != 16 || nr.Minute() != 0 {
+		t.Fatalf("próximo reset deveria ser 16:00, got %v", nr)
+	}
+	if err := svc.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Passa para a rodada das 16:00 (após tolerância de 1 min).
+	clock = time.Date(2026, 12, 11, 16, 2, 0, 0, loc)
+	if err := svc.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ch, _ := svc.store.GetChallenge(ctx, "2026-12-11T14:00"); ch.Status != "closed" {
+		t.Fatal("rodada 14:00 deveria estar fechada")
+	}
+	if got := svc.Today(); got != "2026-12-11T16:00" {
+		t.Fatalf("esperava 2026-12-11T16:00, got %s", got)
+	}
+}
+
 func TestPoints(t *testing.T) {
 	if SolvedPoints(1) != 1500 || SolvedPoints(10) != 1050 || SolvedPoints(50) != 1000 {
 		t.Fatal("SolvedPoints")

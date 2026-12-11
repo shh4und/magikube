@@ -50,11 +50,12 @@ func run() error {
 	defer store.Close()
 
 	svc := game.NewService(store, game.Options{
-		Location:     cfg.Location,
-		ScrambleSeed: []byte(cfg.ScrambleSeed),
-		SolverBudget: cfg.SolverBudget,
-		MinMsPerMove: cfg.MinMsPerMove,
-		Logger:       log,
+		Location:      cfg.Location,
+		ResetInterval: cfg.ResetInterval,
+		ScrambleSeed:  []byte(cfg.ScrambleSeed),
+		SolverBudget:  cfg.SolverBudget,
+		MinMsPerMove:  cfg.MinMsPerMove,
+		Logger:        log,
 	})
 
 	schedDone := make(chan struct{})

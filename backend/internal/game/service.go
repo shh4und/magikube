@@ -34,11 +34,12 @@ type Player struct {
 }
 
 type Options struct {
-	Location     *time.Location
-	ScrambleSeed []byte
-	SolverBudget time.Duration
-	MinMsPerMove int
-	Logger       *slog.Logger
+	Location      *time.Location
+	ResetInterval time.Duration // padrão 24h; ex: 2h para rodadas de 2 em 2 horas
+	ScrambleSeed  []byte
+	SolverBudget  time.Duration
+	MinMsPerMove  int
+	Logger        *slog.Logger
 }
 
 type Service struct {
@@ -52,35 +53,55 @@ func NewService(store *storage.Store, opt Options) *Service {
 	if opt.Logger == nil {
 		opt.Logger = slog.Default()
 	}
+	if opt.ResetInterval <= 0 {
+		opt.ResetInterval = 24 * time.Hour
+	}
 	return &Service{store: store, opt: opt, now: time.Now}
 }
 
-// ---------- Datas ----------
+// ---------- Datas / Rodadas ----------
 
-// Today retorna a data corrente (YYYY-MM-DD) no fuso do jogo.
-func (s *Service) Today() string {
-	return s.now().In(s.opt.Location).Format(time.DateOnly)
-}
-
-// MidnightGrace é a tolerância após a virada do dia em que envios do dia
+// ResetGrace é a tolerância após a virada de rodada em que envios da rodada
 // anterior ainda são aceitos (latência de rede); o fechamento espera esse prazo.
-const MidnightGrace = time.Minute
+const ResetGrace = time.Minute
 
-// acceptingDates retorna as datas que ainda aceitam jogadas.
-func (s *Service) acceptingDates() (today, graceDate string) {
-	n := s.now().In(s.opt.Location)
-	today = n.Format(time.DateOnly)
-	midnight := time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, s.opt.Location)
-	if n.Sub(midnight) < MidnightGrace {
-		graceDate = midnight.AddDate(0, 0, -1).Format(time.DateOnly)
+func (s *Service) formatSlot(t time.Time) string {
+	if s.opt.ResetInterval >= 24*time.Hour {
+		return t.Format(time.DateOnly)
 	}
-	return today, graceDate
+	return t.Format("2006-01-02T15:04")
 }
 
-// NextReset retorna o instante da próxima virada de dia no fuso do jogo.
-func (s *Service) NextReset() time.Time {
+func (s *Service) slotStart(t time.Time) time.Time {
+	n := t.In(s.opt.Location)
+	midnight := time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, s.opt.Location)
+	if s.opt.ResetInterval >= 24*time.Hour {
+		return midnight
+	}
+	elapsed := n.Sub(midnight)
+	idx := int(elapsed / s.opt.ResetInterval)
+	return midnight.Add(time.Duration(idx) * s.opt.ResetInterval)
+}
+
+// Today retorna a chave da rodada corrente (YYYY-MM-DD se >=24h, ou YYYY-MM-DDTHH:MM).
+func (s *Service) Today() string {
+	return s.formatSlot(s.slotStart(s.now()))
+}
+
+// acceptingDates retorna a rodada atual e, se dentro da tolerância, a rodada anterior.
+func (s *Service) acceptingDates() (current, graceDate string) {
 	n := s.now().In(s.opt.Location)
-	return time.Date(n.Year(), n.Month(), n.Day()+1, 0, 0, 0, 0, s.opt.Location)
+	start := s.slotStart(n)
+	current = s.formatSlot(start)
+	if n.Sub(start) < ResetGrace {
+		graceDate = s.formatSlot(start.Add(-s.opt.ResetInterval))
+	}
+	return current, graceDate
+}
+
+// NextReset retorna o instante da próxima virada de rodada no fuso do jogo.
+func (s *Service) NextReset() time.Time {
+	return s.slotStart(s.now()).Add(s.opt.ResetInterval)
 }
 
 // ---------- Desafio ----------
