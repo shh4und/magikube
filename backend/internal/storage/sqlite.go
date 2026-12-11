@@ -21,6 +21,7 @@ type Store struct {
 
 type Challenge struct {
 	Date     string
+	Mode     string
 	Scramble string
 	Status   string // open | closed
 	ClosedAt int64
@@ -40,6 +41,7 @@ type Attempt struct {
 	ID             int64
 	UserID         int64
 	Date           string
+	Mode           string
 	StartedAt      int64 // unix ms
 	FinishedAt     int64 // unix ms (0 se não resolvido)
 	LastSyncAt     int64
@@ -110,15 +112,18 @@ func (s *Store) migrate(ctx context.Context) error {
 			updated_at    INTEGER NOT NULL
 		)`,
 		`CREATE TABLE IF NOT EXISTS daily_challenges (
-			date       TEXT PRIMARY KEY,
+			date       TEXT NOT NULL,
+			mode       TEXT NOT NULL DEFAULT '3x3',
 			scramble   TEXT NOT NULL,
 			status     TEXT NOT NULL DEFAULT 'open',
-			closed_at  INTEGER NOT NULL DEFAULT 0
+			closed_at  INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (date, mode)
 		)`,
 		`CREATE TABLE IF NOT EXISTS daily_attempts (
 			id               INTEGER PRIMARY KEY AUTOINCREMENT,
 			user_id          INTEGER NOT NULL REFERENCES users(telegram_id),
-			challenge_date   TEXT NOT NULL REFERENCES daily_challenges(date),
+			challenge_date   TEXT NOT NULL,
+			mode             TEXT NOT NULL DEFAULT '3x3',
 			started_at       INTEGER NOT NULL,
 			finished_at      INTEGER NOT NULL DEFAULT 0,
 			last_sync_at     INTEGER NOT NULL DEFAULT 0,
@@ -130,11 +135,22 @@ func (s *Store) migrate(ctx context.Context) error {
 			solve_time_ms    INTEGER NOT NULL DEFAULT 0,
 			steps_remaining  INTEGER NOT NULL DEFAULT -1,
 			points_awarded   INTEGER NOT NULL DEFAULT 0,
-			UNIQUE (user_id, challenge_date)
+			UNIQUE (user_id, challenge_date, mode),
+			FOREIGN KEY (challenge_date, mode) REFERENCES daily_challenges(date, mode)
+		)`,
+		`CREATE TABLE IF NOT EXISTS user_stats (
+			user_id       INTEGER NOT NULL REFERENCES users(telegram_id),
+			mode          TEXT NOT NULL,
+			total_points  INTEGER NOT NULL DEFAULT 0,
+			games_played  INTEGER NOT NULL DEFAULT 0,
+			solved_count  INTEGER NOT NULL DEFAULT 0,
+			best_time_ms  INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (user_id, mode)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_attempts_board
-			ON daily_attempts (challenge_date, is_solved, solve_time_ms, move_count)`,
+			ON daily_attempts (challenge_date, mode, is_solved, solve_time_ms, move_count)`,
 		`CREATE INDEX IF NOT EXISTS idx_users_points ON users (total_points DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_user_stats_points ON user_stats (mode, total_points DESC)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.ExecContext(ctx, q); err != nil {
@@ -148,7 +164,72 @@ func (s *Store) migrate(ctx context.Context) error {
 	} {
 		_, _ = s.db.ExecContext(ctx, col)
 	}
+	// Migração incremental de bancos legados (sem coluna mode em daily_challenges).
+	var hasMode int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('daily_challenges') WHERE name = 'mode'`).Scan(&hasMode); err != nil {
+		return err
+	}
+	if hasMode == 0 {
+		if err := s.migrateToMultiMode(ctx); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func (s *Store) migrateToMultiMode(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	queries := []string{
+		`CREATE TABLE daily_challenges_new (
+			date       TEXT NOT NULL,
+			mode       TEXT NOT NULL DEFAULT '3x3',
+			scramble   TEXT NOT NULL,
+			status     TEXT NOT NULL DEFAULT 'open',
+			closed_at  INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (date, mode)
+		)`,
+		`INSERT INTO daily_challenges_new (date, mode, scramble, status, closed_at)
+		 SELECT date, '3x3', scramble, status, closed_at FROM daily_challenges`,
+		`CREATE TABLE daily_attempts_new (
+			id               INTEGER PRIMARY KEY AUTOINCREMENT,
+			user_id          INTEGER NOT NULL REFERENCES users(telegram_id),
+			challenge_date   TEXT NOT NULL,
+			mode             TEXT NOT NULL DEFAULT '3x3',
+			started_at       INTEGER NOT NULL,
+			finished_at      INTEGER NOT NULL DEFAULT 0,
+			last_sync_at     INTEGER NOT NULL DEFAULT 0,
+			elapsed_ms       INTEGER NOT NULL DEFAULT 0,
+			resumed_at       INTEGER NOT NULL DEFAULT 0,
+			moves            TEXT NOT NULL DEFAULT '',
+			move_count       INTEGER NOT NULL DEFAULT 0,
+			is_solved        INTEGER NOT NULL DEFAULT 0,
+			solve_time_ms    INTEGER NOT NULL DEFAULT 0,
+			steps_remaining  INTEGER NOT NULL DEFAULT -1,
+			points_awarded   INTEGER NOT NULL DEFAULT 0,
+			UNIQUE (user_id, challenge_date, mode),
+			FOREIGN KEY (challenge_date, mode) REFERENCES daily_challenges_new(date, mode)
+		)`,
+		`INSERT INTO daily_attempts_new (id, user_id, challenge_date, mode, started_at, finished_at, last_sync_at, elapsed_ms, resumed_at, moves, move_count, is_solved, solve_time_ms, steps_remaining, points_awarded)
+		 SELECT id, user_id, challenge_date, '3x3', started_at, finished_at, last_sync_at, elapsed_ms, resumed_at, moves, move_count, is_solved, solve_time_ms, steps_remaining, points_awarded FROM daily_attempts`,
+		`DROP TABLE daily_attempts`,
+		`DROP TABLE daily_challenges`,
+		`ALTER TABLE daily_challenges_new RENAME TO daily_challenges`,
+		`ALTER TABLE daily_attempts_new RENAME TO daily_attempts`,
+		`CREATE INDEX IF NOT EXISTS idx_attempts_board ON daily_attempts (challenge_date, mode, is_solved, solve_time_ms, move_count)`,
+		`INSERT OR IGNORE INTO user_stats (user_id, mode, total_points, games_played, solved_count, best_time_ms)
+		 SELECT telegram_id, '3x3', total_points, games_played, solved_count, best_time_ms FROM users WHERE games_played > 0`,
+	}
+	for _, q := range queries {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // ---------- Usuários ----------
@@ -161,11 +242,26 @@ func (s *Store) UpsertUser(ctx context.Context, id int64, name, username string,
 	return err
 }
 
+func normMode(mode string) string {
+	if mode == "" {
+		return "3x3"
+	}
+	return mode
+}
+
 func (s *Store) GetUser(ctx context.Context, id int64) (*User, error) {
+	return s.GetUserForMode(ctx, id, "3x3")
+}
+
+func (s *Store) GetUserForMode(ctx context.Context, id int64, mode string) (*User, error) {
+	mode = normMode(mode)
 	u := &User{}
 	err := s.db.QueryRowContext(ctx, `
-		SELECT telegram_id, name, username, total_points, games_played, solved_count, best_time_ms
-		FROM users WHERE telegram_id = ?`, id).
+		SELECT u.telegram_id, u.name, u.username,
+		       COALESCE(s.total_points, 0), COALESCE(s.games_played, 0), COALESCE(s.solved_count, 0), COALESCE(s.best_time_ms, 0)
+		FROM users u
+		LEFT JOIN user_stats s ON s.user_id = u.telegram_id AND s.mode = ?
+		WHERE u.telegram_id = ?`, mode, id).
 		Scan(&u.ID, &u.Name, &u.Username, &u.TotalPoints, &u.GamesPlayed, &u.SolvedCount, &u.BestTimeMs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -175,11 +271,12 @@ func (s *Store) GetUser(ctx context.Context, id int64) (*User, error) {
 
 // ---------- Desafios ----------
 
-func (s *Store) GetChallenge(ctx context.Context, date string) (*Challenge, error) {
+func (s *Store) GetChallenge(ctx context.Context, date, mode string) (*Challenge, error) {
+	mode = normMode(mode)
 	c := &Challenge{}
 	err := s.db.QueryRowContext(ctx,
-		`SELECT date, scramble, status, closed_at FROM daily_challenges WHERE date = ?`, date).
-		Scan(&c.Date, &c.Scramble, &c.Status, &c.ClosedAt)
+		`SELECT date, mode, scramble, status, closed_at FROM daily_challenges WHERE date = ? AND mode = ?`, date, mode).
+		Scan(&c.Date, &c.Mode, &c.Scramble, &c.Status, &c.ClosedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -187,18 +284,19 @@ func (s *Store) GetChallenge(ctx context.Context, date string) (*Challenge, erro
 }
 
 // CreateChallenge insere o desafio se ainda não existir (idempotente).
-func (s *Store) CreateChallenge(ctx context.Context, date, scramble string) error {
+func (s *Store) CreateChallenge(ctx context.Context, date, mode, scramble string) error {
+	mode = normMode(mode)
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO daily_challenges (date, scramble) VALUES (?, ?) ON CONFLICT(date) DO NOTHING`,
-		date, scramble)
+		`INSERT INTO daily_challenges (date, mode, scramble) VALUES (?, ?, ?) ON CONFLICT(date, mode) DO NOTHING`,
+		date, mode, scramble)
 	return err
 }
 
 // OpenChallengesBefore lista desafios ainda abertos anteriores à data (para fechamento).
 func (s *Store) OpenChallengesBefore(ctx context.Context, date string) ([]Challenge, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT date, scramble, status, closed_at FROM daily_challenges
-		 WHERE status = 'open' AND date < ? ORDER BY date`, date)
+		`SELECT date, mode, scramble, status, closed_at FROM daily_challenges
+		 WHERE status = 'open' AND date < ? ORDER BY date, mode`, date)
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +304,7 @@ func (s *Store) OpenChallengesBefore(ctx context.Context, date string) ([]Challe
 	var out []Challenge
 	for rows.Next() {
 		var c Challenge
-		if err := rows.Scan(&c.Date, &c.Scramble, &c.Status, &c.ClosedAt); err != nil {
+		if err := rows.Scan(&c.Date, &c.Mode, &c.Scramble, &c.Status, &c.ClosedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -216,13 +314,13 @@ func (s *Store) OpenChallengesBefore(ctx context.Context, date string) ([]Challe
 
 // ---------- Tentativas ----------
 
-const attemptCols = `id, user_id, challenge_date, started_at, finished_at, last_sync_at, elapsed_ms, resumed_at, moves,
+const attemptCols = `id, user_id, challenge_date, mode, started_at, finished_at, last_sync_at, elapsed_ms, resumed_at, moves,
 	move_count, is_solved, solve_time_ms, steps_remaining, points_awarded`
 
 func scanAttempt(row interface{ Scan(...any) error }) (*Attempt, error) {
 	a := &Attempt{}
 	var solved int
-	err := row.Scan(&a.ID, &a.UserID, &a.Date, &a.StartedAt, &a.FinishedAt, &a.LastSyncAt, &a.ElapsedMs, &a.ResumedAt, &a.Moves,
+	err := row.Scan(&a.ID, &a.UserID, &a.Date, &a.Mode, &a.StartedAt, &a.FinishedAt, &a.LastSyncAt, &a.ElapsedMs, &a.ResumedAt, &a.Moves,
 		&a.MoveCount, &solved, &a.SolveTimeMs, &a.StepsRemaining, &a.PointsAwarded)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -231,21 +329,23 @@ func scanAttempt(row interface{ Scan(...any) error }) (*Attempt, error) {
 	return a, err
 }
 
-func (s *Store) GetAttempt(ctx context.Context, userID int64, date string) (*Attempt, error) {
+func (s *Store) GetAttempt(ctx context.Context, userID int64, date, mode string) (*Attempt, error) {
+	mode = normMode(mode)
 	return scanAttempt(s.db.QueryRowContext(ctx,
-		`SELECT `+attemptCols+` FROM daily_attempts WHERE user_id = ? AND challenge_date = ?`, userID, date))
+		`SELECT `+attemptCols+` FROM daily_attempts WHERE user_id = ? AND challenge_date = ? AND mode = ?`, userID, date, mode))
 }
 
 // CreateAttempt cria a tentativa se não existir e retorna a tentativa atual.
-func (s *Store) CreateAttempt(ctx context.Context, userID int64, date string, startedAt int64) (*Attempt, error) {
+func (s *Store) CreateAttempt(ctx context.Context, userID int64, date, mode string, startedAt int64) (*Attempt, error) {
+	mode = normMode(mode)
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO daily_attempts (user_id, challenge_date, started_at, last_sync_at, resumed_at)
-		VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, challenge_date) DO NOTHING`,
-		userID, date, startedAt, startedAt, startedAt)
+		INSERT INTO daily_attempts (user_id, challenge_date, mode, started_at, last_sync_at, resumed_at)
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, challenge_date, mode) DO NOTHING`,
+		userID, date, mode, startedAt, startedAt, startedAt)
 	if err != nil {
 		return nil, err
 	}
-	return s.GetAttempt(ctx, userID, date)
+	return s.GetAttempt(ctx, userID, date, mode)
 }
 
 // SaveProgress grava os movimentos de uma tentativa ainda não resolvida.
@@ -304,10 +404,11 @@ func (s *Store) MarkSolved(ctx context.Context, attemptID int64, moves string, m
 	return nil
 }
 
-func (s *Store) ListAttempts(ctx context.Context, date string) ([]Attempt, error) {
+func (s *Store) ListAttempts(ctx context.Context, date, mode string) ([]Attempt, error) {
+	mode = normMode(mode)
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+attemptCols+` FROM daily_attempts WHERE challenge_date = ?
-		 ORDER BY is_solved DESC, solve_time_ms ASC, move_count ASC, started_at ASC`, date)
+		`SELECT `+attemptCols+` FROM daily_attempts WHERE challenge_date = ? AND mode = ?
+		 ORDER BY is_solved DESC, solve_time_ms ASC, move_count ASC, started_at ASC`, date, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -325,13 +426,14 @@ func (s *Store) ListAttempts(ctx context.Context, date string) ([]Attempt, error
 
 // ---------- Leaderboards ----------
 
-func (s *Store) DailyLeaderboard(ctx context.Context, date string, limit int) ([]LeaderboardEntry, error) {
+func (s *Store) DailyLeaderboard(ctx context.Context, date, mode string, limit int) ([]LeaderboardEntry, error) {
+	mode = normMode(mode)
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT a.user_id, u.name, u.username, a.solve_time_ms, a.move_count
 		FROM daily_attempts a JOIN users u ON u.telegram_id = a.user_id
-		WHERE a.challenge_date = ? AND a.is_solved = 1
+		WHERE a.challenge_date = ? AND a.mode = ? AND a.is_solved = 1
 		ORDER BY a.solve_time_ms ASC, a.move_count ASC, a.finished_at ASC
-		LIMIT ?`, date, limit)
+		LIMIT ?`, date, mode, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -349,8 +451,9 @@ func (s *Store) DailyLeaderboard(ctx context.Context, date string, limit int) ([
 }
 
 // DailyRank retorna a posição do usuário no dia (0 se não resolveu).
-func (s *Store) DailyRank(ctx context.Context, userID int64, date string) (int, error) {
-	a, err := s.GetAttempt(ctx, userID, date)
+func (s *Store) DailyRank(ctx context.Context, userID int64, date, mode string) (int, error) {
+	mode = normMode(mode)
+	a, err := s.GetAttempt(ctx, userID, date, mode)
 	if errors.Is(err, ErrNotFound) || (err == nil && !a.Solved) {
 		return 0, nil
 	}
@@ -360,27 +463,30 @@ func (s *Store) DailyRank(ctx context.Context, userID int64, date string) (int, 
 	var better int
 	err = s.db.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM daily_attempts
-		WHERE challenge_date = ? AND is_solved = 1 AND (
+		WHERE challenge_date = ? AND mode = ? AND is_solved = 1 AND (
 			solve_time_ms < ? OR (solve_time_ms = ? AND move_count < ?) OR
 			(solve_time_ms = ? AND move_count = ? AND finished_at < ?))`,
-		date, a.SolveTimeMs, a.SolveTimeMs, a.MoveCount, a.SolveTimeMs, a.MoveCount, a.FinishedAt).Scan(&better)
+		date, mode, a.SolveTimeMs, a.SolveTimeMs, a.MoveCount, a.SolveTimeMs, a.MoveCount, a.FinishedAt).Scan(&better)
 	return better + 1, err
 }
 
 // DailyStats retorna quantos jogadores iniciaram e resolveram no dia.
-func (s *Store) DailyStats(ctx context.Context, date string) (players, solved int, err error) {
+func (s *Store) DailyStats(ctx context.Context, date, mode string) (players, solved int, err error) {
+	mode = normMode(mode)
 	err = s.db.QueryRowContext(ctx, `
-		SELECT COUNT(*), COALESCE(SUM(is_solved), 0) FROM daily_attempts WHERE challenge_date = ?`, date).
+		SELECT COUNT(*), COALESCE(SUM(is_solved), 0) FROM daily_attempts WHERE challenge_date = ? AND mode = ?`, date, mode).
 		Scan(&players, &solved)
 	return
 }
 
-func (s *Store) GlobalLeaderboard(ctx context.Context, limit int) ([]LeaderboardEntry, error) {
+func (s *Store) GlobalLeaderboard(ctx context.Context, mode string, limit int) ([]LeaderboardEntry, error) {
+	mode = normMode(mode)
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT telegram_id, name, username, total_points, solved_count
-		FROM users WHERE games_played > 0
-		ORDER BY total_points DESC, solved_count DESC, best_time_ms ASC
-		LIMIT ?`, limit)
+		SELECT u.telegram_id, u.name, u.username, s.total_points, s.solved_count
+		FROM user_stats s JOIN users u ON u.telegram_id = s.user_id
+		WHERE s.mode = ? AND s.games_played > 0
+		ORDER BY s.total_points DESC, s.solved_count DESC, s.best_time_ms ASC
+		LIMIT ?`, mode, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -398,8 +504,9 @@ func (s *Store) GlobalLeaderboard(ctx context.Context, limit int) ([]Leaderboard
 }
 
 // GlobalRank retorna a posição do usuário no rank geral (0 se ainda não pontuou).
-func (s *Store) GlobalRank(ctx context.Context, userID int64) (int, error) {
-	u, err := s.GetUser(ctx, userID)
+func (s *Store) GlobalRank(ctx context.Context, userID int64, mode string) (int, error) {
+	mode = normMode(mode)
+	u, err := s.GetUserForMode(ctx, userID, mode)
 	if errors.Is(err, ErrNotFound) || (err == nil && u.GamesPlayed == 0) {
 		return 0, nil
 	}
@@ -408,15 +515,14 @@ func (s *Store) GlobalRank(ctx context.Context, userID int64) (int, error) {
 	}
 	var better int
 	err = s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM users WHERE games_played > 0 AND total_points > ?`, u.TotalPoints).Scan(&better)
+		`SELECT COUNT(*) FROM user_stats WHERE mode = ? AND games_played > 0 AND total_points > ?`, mode, u.TotalPoints).Scan(&better)
 	return better + 1, err
 }
 
-// ---------- Fechamento do dia ----------
-
 // CloseDay grava os resultados, acumula pontos no rank geral e fecha o desafio,
 // tudo em uma transação. É idempotente: não faz nada se o dia já estiver fechado.
-func (s *Store) CloseDay(ctx context.Context, date string, results []AttemptResult, now int64) error {
+func (s *Store) CloseDay(ctx context.Context, date, mode string, results []AttemptResult, now int64) error {
+	mode = normMode(mode)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -424,7 +530,7 @@ func (s *Store) CloseDay(ctx context.Context, date string, results []AttemptResu
 	defer tx.Rollback()
 
 	res, err := tx.ExecContext(ctx,
-		`UPDATE daily_challenges SET status = 'closed', closed_at = ? WHERE date = ? AND status = 'open'`, now, date)
+		`UPDATE daily_challenges SET status = 'closed', closed_at = ? WHERE date = ? AND mode = ? AND status = 'open'`, now, date, mode)
 	if err != nil {
 		return err
 	}
@@ -439,21 +545,42 @@ func (s *Store) CloseDay(ctx context.Context, date string, results []AttemptResu
 			return err
 		}
 		solvedInc := 0
-		bestExpr := "best_time_ms"
-		args := []any{r.Points}
+		bestTime := int64(0)
 		if r.Solved {
 			solvedInc = 1
-			bestExpr = "CASE WHEN best_time_ms = 0 OR ? < best_time_ms THEN ? ELSE best_time_ms END"
+			bestTime = r.SolveTimeMs
 		}
-		q := strings.Replace(`UPDATE users SET total_points = total_points + ?, games_played = games_played + 1,
-			solved_count = solved_count + ?, best_time_ms = BEST WHERE telegram_id = ?`, "BEST", bestExpr, 1)
-		args = append(args, solvedInc)
-		if r.Solved {
-			args = append(args, r.SolveTimeMs, r.SolveTimeMs)
-		}
-		args = append(args, r.UserID)
-		if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO user_stats (user_id, mode, total_points, games_played, solved_count, best_time_ms)
+			VALUES (?, ?, ?, 1, ?, ?)
+			ON CONFLICT(user_id, mode) DO UPDATE SET
+				total_points = user_stats.total_points + excluded.total_points,
+				games_played = user_stats.games_played + 1,
+				solved_count = user_stats.solved_count + excluded.solved_count,
+				best_time_ms = CASE
+					WHEN excluded.best_time_ms = 0 THEN user_stats.best_time_ms
+					WHEN user_stats.best_time_ms = 0 OR excluded.best_time_ms < user_stats.best_time_ms THEN excluded.best_time_ms
+					ELSE user_stats.best_time_ms
+				END`,
+			r.UserID, mode, r.Points, solvedInc, bestTime); err != nil {
 			return err
+		}
+		if mode == "3x3" {
+			bestExpr := "best_time_ms"
+			args := []any{r.Points}
+			if r.Solved {
+				bestExpr = "CASE WHEN best_time_ms = 0 OR ? < best_time_ms THEN ? ELSE best_time_ms END"
+			}
+			q := strings.Replace(`UPDATE users SET total_points = total_points + ?, games_played = games_played + 1,
+				solved_count = solved_count + ?, best_time_ms = BEST WHERE telegram_id = ?`, "BEST", bestExpr, 1)
+			args = append(args, solvedInc)
+			if r.Solved {
+				args = append(args, r.SolveTimeMs, r.SolveTimeMs)
+			}
+			args = append(args, r.UserID)
+			if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()

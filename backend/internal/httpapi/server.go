@@ -111,16 +111,28 @@ func securityHeaders(next http.Handler) http.Handler {
 
 type movesRequest struct {
 	Date  string   `json:"date"`
+	Mode  string   `json:"mode"`
 	Moves []string `json:"moves"`
 }
 
+func modeParam(r *http.Request) string {
+	return r.URL.Query().Get("mode")
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
 func (s *Server) handleDaily(w http.ResponseWriter, r *http.Request) {
-	v, err := s.game.GetDaily(r.Context(), player(r))
+	v, err := s.game.GetDaily(r.Context(), player(r), modeParam(r))
 	s.respond(w, v, err)
 }
 
 func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
-	v, err := s.game.Start(r.Context(), player(r))
+	v, err := s.game.Start(r.Context(), player(r), modeParam(r))
 	s.respond(w, v, err)
 }
 
@@ -130,7 +142,7 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "JSON inválido")
 		return
 	}
-	err := s.game.Sync(r.Context(), player(r), req.Date, req.Moves)
+	err := s.game.Sync(r.Context(), player(r), req.Date, firstNonEmpty(req.Mode, modeParam(r)), req.Moves)
 	s.respond(w, map[string]bool{"ok": err == nil}, err)
 }
 
@@ -140,7 +152,7 @@ func (s *Server) handlePause(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "JSON inválido")
 		return
 	}
-	err := s.game.Pause(r.Context(), player(r), req.Date, req.Moves)
+	err := s.game.Pause(r.Context(), player(r), req.Date, firstNonEmpty(req.Mode, modeParam(r)), req.Moves)
 	s.respond(w, map[string]bool{"ok": err == nil}, err)
 }
 
@@ -150,7 +162,7 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "JSON inválido")
 		return
 	}
-	v, err := s.game.Resume(r.Context(), player(r), req.Date)
+	v, err := s.game.Resume(r.Context(), player(r), req.Date, firstNonEmpty(req.Mode, modeParam(r)))
 	s.respond(w, v, err)
 }
 
@@ -160,7 +172,7 @@ func (s *Server) handleReset(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "JSON inválido")
 		return
 	}
-	v, err := s.game.Reset(r.Context(), player(r), req.Date)
+	v, err := s.game.Reset(r.Context(), player(r), req.Date, firstNonEmpty(req.Mode, modeParam(r)))
 	s.respond(w, v, err)
 }
 
@@ -170,7 +182,7 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "JSON inválido")
 		return
 	}
-	res, err := s.game.Submit(r.Context(), player(r), req.Date, req.Moves)
+	res, err := s.game.Submit(r.Context(), player(r), req.Date, firstNonEmpty(req.Mode, modeParam(r)), req.Moves)
 	s.respond(w, res, err)
 }
 
@@ -183,12 +195,12 @@ func limitParam(r *http.Request) int {
 }
 
 func (s *Server) handleDailyBoard(w http.ResponseWriter, r *http.Request) {
-	b, err := s.game.DailyLeaderboard(r.Context(), player(r), limitParam(r))
+	b, err := s.game.DailyLeaderboard(r.Context(), player(r), modeParam(r), limitParam(r))
 	s.respond(w, b, err)
 }
 
 func (s *Server) handleGlobalBoard(w http.ResponseWriter, r *http.Request) {
-	b, err := s.game.GlobalLeaderboard(r.Context(), player(r), limitParam(r))
+	b, err := s.game.GlobalLeaderboard(r.Context(), player(r), modeParam(r), limitParam(r))
 	s.respond(w, b, err)
 }
 
@@ -196,7 +208,7 @@ func (s *Server) respond(w http.ResponseWriter, v any, err error) {
 	if err != nil {
 		status := http.StatusInternalServerError
 		switch {
-		case errors.Is(err, game.ErrInvalidMoves):
+		case errors.Is(err, game.ErrInvalidMoves), errors.Is(err, game.ErrInvalidMode):
 			status = http.StatusBadRequest
 		case errors.Is(err, game.ErrDayClosed), errors.Is(err, game.ErrNotStarted):
 			status = http.StatusConflict
