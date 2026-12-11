@@ -114,8 +114,8 @@ class App {
         stats.push({ label: 'Rank geral', value: `#${view.global_rank} (${view.total_points} pts)` });
       }
       this.showOverlay(
-        'Cubo Diário 3x3',
-        'Todos recebem o mesmo embaralhamento hoje. Se não terminar até a meia-noite, sua proximidade vira pontos no rank geral.',
+        'Cubo 3x3',
+        'Todos recebem o mesmo embaralhamento nesta rodada. Se não terminar antes do próximo reset, sua proximidade vira pontos no rank geral.',
         stats,
         'Iniciar desafio',
         () => void this.startChallenge(),
@@ -309,7 +309,7 @@ class App {
     ];
     this.showOverlay(
       'Cubo resolvido!',
-      'Seu tempo já está no ranking de hoje. Os pontos do dia são consolidados no rank geral à meia-noite.',
+      'Seu tempo já está no ranking da rodada. Os pontos são consolidados no rank geral quando o tempo zerar.',
       stats,
       'Ver ranking de hoje',
       () => {

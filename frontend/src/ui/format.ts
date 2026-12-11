@@ -20,8 +20,9 @@ export function formatCountdown(ms: number): string {
 }
 
 export function formatDate(date: string): string {
-  const [y, m, d] = date.split('-');
-  return `${d}/${m}/${y}`;
+  const [day, time] = date.split('T');
+  const [y, m, d] = day.split('-');
+  return time ? `${d}/${m} ${time}` : `${d}/${m}/${y}`;
 }
 
 export function escapeHtml(s: string): string {
