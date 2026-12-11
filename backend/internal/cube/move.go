@@ -5,25 +5,29 @@ import (
 	"strings"
 )
 
-// Move é um dos 27 movimentos:
+// Move é um dos 45 movimentos:
 //
-//	0..17: faces U R F D L B (índice = face*3 + potência-1)
+//	0..17:  faces U R F D L B (índice = face*3 + potência-1)
 //	18..26: fatias centrais M E S (índice = 18 + (face-6)*3 + potência-1)
+//	27..44: camadas duplas (wide) u r f d l b (índice = 27 + (face-9)*3 + potência-1)
 type Move uint8
 
 // NumMoves é a quantidade de movimentos de face usados pelo solver (U..B).
 const NumMoves = 18
 
-const faceNames = "URFDLBMES"
+const faceNames = "URFDLBMESurfdlb"
 
-// Face retorna o índice da face/fatia (0..8).
+// Face retorna o índice da face/fatia (0..14).
 func (m Move) Face() int { return int(m) / 3 }
 
 // Power retorna 1, 2 ou 3 (quartos de volta no sentido horário).
 func (m Move) Power() int { return int(m)%3 + 1 }
 
 // IsSlice informa se o movimento é de uma fatia central (M, E ou S).
-func (m Move) IsSlice() bool { return m >= NumMoves }
+func (m Move) IsSlice() bool { return m >= NumMoves && m < 27 }
+
+// IsWide informa se o movimento é de camada dupla (u, r, f, d, l, b).
+func (m Move) IsWide() bool { return m >= 27 }
 
 // Inverse retorna o movimento inverso (R <-> R', R2 <-> R2).
 func (m Move) Inverse() Move {

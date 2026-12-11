@@ -51,23 +51,14 @@ func (c Cubie) Apply(m Move) Cubie {
 	return c.Multiply(&moveCubes[m])
 }
 
-// ApplyAll aplica uma sequência de movimentos (incluindo fatias centrais M, E, S).
-// Como M, E e S deslocam os centros, mantemos a orientação do cubo para mapear
+// ApplyAll aplica uma sequência de movimentos (incluindo fatias centrais M, E, S e wide u..b).
+// Como M, E, S e wide deslocam os centros, mantemos a orientação do cubo para mapear
 // cada movimento subsequente à face correspondente no sistema canônico.
 func (c Cubie) ApplyAll(moves []Move) Cubie {
 	// faces[i] = qual face canônica (0..5: U R F D L B) está atualmente na posição i.
 	faces := [6]int{0, 1, 2, 3, 4, 5}
-	for _, m := range moves {
-		if !m.IsSlice() {
-			canon := Move(faces[m.Face()]*3 + m.Power() - 1)
-			c = c.Multiply(&moveCubes[canon])
-			continue
-		}
-		// M (face 6) = x' + R L' (M segue L: U->F->D->B->U)
-		// E (face 7) = y' + U D' (E segue D: F->R->B->L->F)
-		// S (face 8) = z  + F' B (S segue F: U->R->D->L->U)
-		p := m.Power()
-		switch m.Face() {
+	applySlice := func(sliceFace, p int) {
+		switch sliceFace {
 		case 6: // M: R^p, L^(-p), centros rotacionam x'^p
 			for k := 0; k < p; k++ {
 				c = c.Multiply(&moveCubes[faces[1]*3+0]) // R
@@ -87,6 +78,41 @@ func (c Cubie) ApplyAll(moves []Move) Cubie {
 				faces[0], faces[1], faces[3], faces[4] = faces[4], faces[0], faces[1], faces[3]
 			}
 		}
+	}
+	// Mapeia cada wide (0..5: u,r,f,d,l,b) para a fatia central correspondente e se o sentido é invertido.
+	wideSlice := [6]struct {
+		slice int
+		inv   bool
+	}{
+		{7, true},  // u = U + E'
+		{6, true},  // r = R + M'
+		{8, false}, // f = F + S
+		{7, false}, // d = D + E
+		{6, false}, // l = L + M
+		{8, true},  // b = B + S'
+	}
+
+	for _, m := range moves {
+		if !m.IsSlice() && !m.IsWide() {
+			canon := Move(faces[m.Face()]*3 + m.Power() - 1)
+			c = c.Multiply(&moveCubes[canon])
+			continue
+		}
+		if m.IsSlice() {
+			applySlice(m.Face(), m.Power())
+			continue
+		}
+		// Wide move: aplica a face externa + a fatia central correspondente.
+		base := m.Face() - 9
+		p := m.Power()
+		canon := Move(faces[base]*3 + p - 1)
+		c = c.Multiply(&moveCubes[canon])
+		ws := wideSlice[base]
+		sp := p
+		if ws.inv {
+			sp = (4 - p) % 4
+		}
+		applySlice(ws.slice, sp)
 	}
 	return c
 }

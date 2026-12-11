@@ -65,7 +65,7 @@ func TestParseFormat(t *testing.T) {
 	if FormatAlg(moves) != alg {
 		t.Fatalf("got %q", FormatAlg(moves))
 	}
-	for _, bad := range []string{"X", "R3", "Rw", "", "r"} {
+	for _, bad := range []string{"X", "R3", "Rw", ""} {
 		if _, err := ParseMove(bad); err == nil {
 			t.Errorf("esperava erro para %q", bad)
 		}
@@ -191,6 +191,24 @@ func TestSliceMoves(t *testing.T) {
 	eq, _ := ParseAlg("R L' B")
 	if Solved().ApplyAll(mu) != Solved().ApplyAll(eq) {
 		t.Fatal("M U deveria equivaler a R L' B")
+	}
+}
+
+func TestWideMoves(t *testing.T) {
+	for _, pair := range []string{"u u'", "r r'", "f f'", "d d'", "l l'", "b b'", "u2 u2", "r r r r", "d E' D'", "r M R'", "u E U'"} {
+		alg, err := ParseAlg(pair)
+		if err != nil {
+			t.Fatalf("%s: %v", pair, err)
+		}
+		if !Solved().ApplyAll(alg).IsSolved() {
+			t.Fatalf("%s deveria resolver", pair)
+		}
+	}
+	// d seguido de E' D' deve resolver; e d seguido de F deve equivaler a D E F.
+	a1, _ := ParseAlg("d F")
+	a2, _ := ParseAlg("D E F")
+	if Solved().ApplyAll(a1) != Solved().ApplyAll(a2) {
+		t.Fatal("d F deveria equivaler a D E F")
 	}
 }
 

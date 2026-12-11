@@ -29,8 +29,17 @@ func RandomState(rng *rand.Rand) Cubie {
 // DailyRNG cria um gerador determinístico a partir de um segredo do servidor
 // e da data do desafio, de modo que o embaralhamento não seja previsível.
 func DailyRNG(secret []byte, date string) *rand.Rand {
+	return DailyRNGForMode(secret, "3x3", date)
+}
+
+// DailyRNGForMode cria um gerador determinístico por modalidade e data.
+func DailyRNGForMode(secret []byte, mode, date string) *rand.Rand {
 	mac := hmac.New(sha256.New, secret)
-	mac.Write([]byte("magic-cube-daily:" + date))
+	if mode == "" || mode == "3x3" {
+		mac.Write([]byte("magic-cube-daily:" + date))
+	} else {
+		mac.Write([]byte("magic-cube-daily:" + mode + ":" + date))
+	}
 	sum := mac.Sum(nil)
 	return rand.New(rand.NewPCG(binary.BigEndian.Uint64(sum[:8]), binary.BigEndian.Uint64(sum[8:16])))
 }
