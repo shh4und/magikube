@@ -20,9 +20,26 @@ var (
 	ErrDayClosed    = errors.New("o desafio deste dia já foi encerrado")
 	ErrNotStarted   = errors.New("tentativa ainda não iniciada")
 	ErrInvalidMoves = errors.New("movimentos inválidos")
+	ErrInvalidMode  = errors.New("modalidade inválida")
 	ErrNotSolved    = errors.New("o cubo não está resolvido")
 	ErrTooFast      = errors.New("resolução rápida demais para ser válida")
 )
+
+const (
+	Mode3x3 = "3x3"
+	Mode2x2 = "2x2"
+)
+
+func NormalizeMode(mode string) (string, error) {
+	switch mode {
+	case "", Mode3x3:
+		return Mode3x3, nil
+	case Mode2x2:
+		return Mode2x2, nil
+	default:
+		return "", ErrInvalidMode
+	}
+}
 
 // MaxMoves limita o tamanho da lista de movimentos aceita por tentativa.
 const MaxMoves = 5000
@@ -106,9 +123,13 @@ func (s *Service) NextReset() time.Time {
 
 // ---------- Desafio ----------
 
-// EnsureChallenge garante que o desafio da data exista, gerando o embaralhamento se necessário.
-func (s *Service) EnsureChallenge(ctx context.Context, date string) (*storage.Challenge, error) {
-	c, err := s.store.GetChallenge(ctx, date)
+// EnsureChallenge garante que o desafio da data e modalidade exista, gerando o embaralhamento se necessário.
+func (s *Service) EnsureChallenge(ctx context.Context, date, mode string) (*storage.Challenge, error) {
+	var err error
+	if mode, err = NormalizeMode(mode); err != nil {
+		return nil, err
+	}
+	c, err := s.store.GetChallenge(ctx, date, mode)
 	if err == nil {
 		return c, nil
 	}
@@ -117,19 +138,24 @@ func (s *Service) EnsureChallenge(ctx context.Context, date string) (*storage.Ch
 	}
 	s.genMu.Lock()
 	defer s.genMu.Unlock()
-	if c, err := s.store.GetChallenge(ctx, date); err == nil {
+	if c, err := s.store.GetChallenge(ctx, date, mode); err == nil {
 		return c, nil
 	}
-	rng := cube.DailyRNG(s.opt.ScrambleSeed, date)
-	scramble, err := cube.GenerateScramble(rng, s.opt.SolverBudget)
-	if err != nil {
-		return nil, fmt.Errorf("gerar embaralhamento: %w", err)
+	rng := cube.DailyRNGForMode(s.opt.ScrambleSeed, mode, date)
+	var scramble []cube.Move
+	if mode == Mode2x2 {
+		scramble, err = cube.GenerateScramble2x2(rng)
+	} else {
+		scramble, err = cube.GenerateScramble(rng, s.opt.SolverBudget)
 	}
-	if err := s.store.CreateChallenge(ctx, date, cube.FormatAlg(scramble)); err != nil {
+	if err != nil {
+		return nil, fmt.Errorf("gerar embaralhamento %s: %w", mode, err)
+	}
+	if err := s.store.CreateChallenge(ctx, date, mode, cube.FormatAlg(scramble)); err != nil {
 		return nil, err
 	}
-	s.opt.Logger.Info("desafio diário criado", "date", date, "moves", len(scramble))
-	return s.store.GetChallenge(ctx, date)
+	s.opt.Logger.Info("desafio diário criado", "date", date, "mode", mode, "moves", len(scramble))
+	return s.store.GetChallenge(ctx, date, mode)
 }
 
 // ---------- Visões para a API ----------
@@ -147,6 +173,7 @@ type AttemptView struct {
 
 type DailyView struct {
 	Date        string       `json:"date"`
+	Mode        string       `json:"mode"`
 	ServerNow   int64        `json:"server_now"`
 	EndsAt      int64        `json:"ends_at"`
 	Scramble    []string     `json:"scramble,omitempty"` // só é revelado após iniciar
@@ -161,10 +188,11 @@ type DailyView struct {
 func (s *Service) buildView(ctx context.Context, p Player, ch *storage.Challenge) (*DailyView, error) {
 	v := &DailyView{
 		Date:      ch.Date,
+		Mode:      ch.Mode,
 		ServerNow: s.now().UnixMilli(),
 		EndsAt:    s.NextReset().UnixMilli(),
 	}
-	a, err := s.store.GetAttempt(ctx, p.ID, ch.Date)
+	a, err := s.store.GetAttempt(ctx, p.ID, ch.Date, ch.Mode)
 	switch {
 	case err == nil:
 		v.Scramble = strings.Fields(ch.Scramble)
@@ -184,16 +212,16 @@ func (s *Service) buildView(ctx context.Context, p Player, ch *storage.Challenge
 	case !errors.Is(err, storage.ErrNotFound):
 		return nil, err
 	}
-	if v.Players, v.SolvedCount, err = s.store.DailyStats(ctx, ch.Date); err != nil {
+	if v.Players, v.SolvedCount, err = s.store.DailyStats(ctx, ch.Date, ch.Mode); err != nil {
 		return nil, err
 	}
-	if v.DailyRank, err = s.store.DailyRank(ctx, p.ID, ch.Date); err != nil {
+	if v.DailyRank, err = s.store.DailyRank(ctx, p.ID, ch.Date, ch.Mode); err != nil {
 		return nil, err
 	}
-	if v.GlobalRank, err = s.store.GlobalRank(ctx, p.ID); err != nil {
+	if v.GlobalRank, err = s.store.GlobalRank(ctx, p.ID, ch.Mode); err != nil {
 		return nil, err
 	}
-	if u, err := s.store.GetUser(ctx, p.ID); err == nil {
+	if u, err := s.store.GetUserForMode(ctx, p.ID, ch.Mode); err == nil {
 		v.TotalPoints = u.TotalPoints
 	}
 	return v, nil
@@ -204,11 +232,11 @@ func (s *Service) touchPlayer(ctx context.Context, p Player) error {
 }
 
 // GetDaily retorna o estado do desafio de hoje para o jogador.
-func (s *Service) GetDaily(ctx context.Context, p Player) (*DailyView, error) {
+func (s *Service) GetDaily(ctx context.Context, p Player, mode string) (*DailyView, error) {
 	if err := s.touchPlayer(ctx, p); err != nil {
 		return nil, err
 	}
-	ch, err := s.EnsureChallenge(ctx, s.Today())
+	ch, err := s.EnsureChallenge(ctx, s.Today(), mode)
 	if err != nil {
 		return nil, err
 	}
@@ -216,23 +244,27 @@ func (s *Service) GetDaily(ctx context.Context, p Player) (*DailyView, error) {
 }
 
 // Start inicia (ou retoma) a tentativa do dia; o cronômetro conta a partir daqui.
-func (s *Service) Start(ctx context.Context, p Player) (*DailyView, error) {
+func (s *Service) Start(ctx context.Context, p Player, mode string) (*DailyView, error) {
 	if err := s.touchPlayer(ctx, p); err != nil {
 		return nil, err
 	}
-	ch, err := s.EnsureChallenge(ctx, s.Today())
+	ch, err := s.EnsureChallenge(ctx, s.Today(), mode)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.store.CreateAttempt(ctx, p.ID, ch.Date, s.now().UnixMilli()); err != nil {
+	if _, err := s.store.CreateAttempt(ctx, p.ID, ch.Date, ch.Mode, s.now().UnixMilli()); err != nil {
 		return nil, err
 	}
 	return s.buildView(ctx, p, ch)
 }
 
 // openAttempt valida que o dia ainda está aberto e retorna desafio + tentativa.
-func (s *Service) openAttempt(ctx context.Context, p Player, date string) (*storage.Challenge, *storage.Attempt, error) {
-	ch, err := s.store.GetChallenge(ctx, date)
+func (s *Service) openAttempt(ctx context.Context, p Player, date, mode string) (*storage.Challenge, *storage.Attempt, error) {
+	var err error
+	if mode, err = NormalizeMode(mode); err != nil {
+		return nil, nil, err
+	}
+	ch, err := s.store.GetChallenge(ctx, date, mode)
 	if errors.Is(err, storage.ErrNotFound) {
 		return nil, nil, ErrDayClosed
 	}
@@ -243,14 +275,14 @@ func (s *Service) openAttempt(ctx context.Context, p Player, date string) (*stor
 	if ch.Status != "open" || (date != today && date != graceDate) {
 		return nil, nil, ErrDayClosed
 	}
-	a, err := s.store.GetAttempt(ctx, p.ID, date)
+	a, err := s.store.GetAttempt(ctx, p.ID, date, mode)
 	if errors.Is(err, storage.ErrNotFound) {
 		return nil, nil, ErrNotStarted
 	}
 	return ch, a, err
 }
 
-func parseMoves(list []string) ([]cube.Move, error) {
+func parseMoves(list []string, mode string) ([]cube.Move, error) {
 	if len(list) > MaxMoves {
 		return nil, ErrInvalidMoves
 	}
@@ -258,19 +290,26 @@ func parseMoves(list []string) ([]cube.Move, error) {
 	if err != nil {
 		return nil, ErrInvalidMoves
 	}
+	if mode == Mode2x2 {
+		for _, m := range moves {
+			if m.IsSlice() || m.IsWide() {
+				return nil, ErrInvalidMoves
+			}
+		}
+	}
 	return moves, nil
 }
 
 // Sync salva o progresso parcial (usado para a pontuação estimada do fim do dia).
-func (s *Service) Sync(ctx context.Context, p Player, date string, list []string) error {
-	_, a, err := s.openAttempt(ctx, p, date)
+func (s *Service) Sync(ctx context.Context, p Player, date, mode string, list []string) error {
+	ch, a, err := s.openAttempt(ctx, p, date, mode)
 	if err != nil {
 		return err
 	}
 	if a.Solved {
 		return nil
 	}
-	moves, err := parseMoves(list)
+	moves, err := parseMoves(list, ch.Mode)
 	if err != nil {
 		return err
 	}
@@ -278,15 +317,15 @@ func (s *Service) Sync(ctx context.Context, p Player, date string, list []string
 }
 
 // Pause salva o progresso atual e congela o cronômetro ao sair da sessão.
-func (s *Service) Pause(ctx context.Context, p Player, date string, list []string) error {
-	_, a, err := s.openAttempt(ctx, p, date)
+func (s *Service) Pause(ctx context.Context, p Player, date, mode string, list []string) error {
+	ch, a, err := s.openAttempt(ctx, p, date, mode)
 	if err != nil {
 		return err
 	}
 	if a.Solved {
 		return nil
 	}
-	moves, err := parseMoves(list)
+	moves, err := parseMoves(list, ch.Mode)
 	if err != nil {
 		return err
 	}
@@ -294,8 +333,8 @@ func (s *Service) Pause(ctx context.Context, p Player, date string, list []strin
 }
 
 // Resume retoma uma tentativa pausada a partir de onde o jogador parou.
-func (s *Service) Resume(ctx context.Context, p Player, date string) (*DailyView, error) {
-	ch, a, err := s.openAttempt(ctx, p, date)
+func (s *Service) Resume(ctx context.Context, p Player, date, mode string) (*DailyView, error) {
+	ch, a, err := s.openAttempt(ctx, p, date, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -308,8 +347,8 @@ func (s *Service) Resume(ctx context.Context, p Player, date string) (*DailyView
 }
 
 // Reset reinicia do zero a tentativa do dia (apaga movimentos e zera o cronômetro).
-func (s *Service) Reset(ctx context.Context, p Player, date string) (*DailyView, error) {
-	ch, a, err := s.openAttempt(ctx, p, date)
+func (s *Service) Reset(ctx context.Context, p Player, date, mode string) (*DailyView, error) {
+	ch, a, err := s.openAttempt(ctx, p, date, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -328,16 +367,16 @@ type SubmitResult struct {
 }
 
 // Submit valida no servidor que scramble + movimentos resolvem o cubo e registra o tempo.
-func (s *Service) Submit(ctx context.Context, p Player, date string, list []string) (*SubmitResult, error) {
-	ch, a, err := s.openAttempt(ctx, p, date)
+func (s *Service) Submit(ctx context.Context, p Player, date, mode string, list []string) (*SubmitResult, error) {
+	ch, a, err := s.openAttempt(ctx, p, date, mode)
 	if err != nil {
 		return nil, err
 	}
 	if a.Solved {
-		rank, err := s.store.DailyRank(ctx, p.ID, date)
+		rank, err := s.store.DailyRank(ctx, p.ID, date, ch.Mode)
 		return &SubmitResult{SolveTimeMs: a.SolveTimeMs, MoveCount: a.MoveCount, DailyRank: rank}, err
 	}
-	moves, err := parseMoves(list)
+	moves, err := parseMoves(list, ch.Mode)
 	if err != nil {
 		return nil, err
 	}
@@ -348,7 +387,13 @@ func (s *Service) Submit(ctx context.Context, p Player, date string, list []stri
 	now := s.now().UnixMilli()
 	alg := cube.FormatAlg(moves)
 
-	if !cube.Solved().ApplyAll(scramble).ApplyAll(moves).IsSolved() {
+	var solved bool
+	if ch.Mode == Mode2x2 {
+		solved = cube.Solved2x2().ApplyAll(scramble).ApplyAll(moves).IsSolved()
+	} else {
+		solved = cube.Solved().ApplyAll(scramble).ApplyAll(moves).IsSolved()
+	}
+	if !solved {
 		_ = s.store.SaveProgress(ctx, a.ID, alg, len(moves), now)
 		return nil, ErrNotSolved
 	}
@@ -357,17 +402,17 @@ func (s *Service) Submit(ctx context.Context, p Player, date string, list []stri
 		solveMs += now - a.ResumedAt
 	}
 	if solveMs < int64(len(moves)*s.opt.MinMsPerMove) {
-		s.opt.Logger.Warn("resolução suspeita rejeitada", "user", p.ID, "ms", solveMs, "moves", len(moves))
+		s.opt.Logger.Warn("resolução suspeita rejeitada", "user", p.ID, "mode", ch.Mode, "ms", solveMs, "moves", len(moves))
 		return nil, ErrTooFast
 	}
 	if err := s.store.MarkSolved(ctx, a.ID, alg, len(moves), now, solveMs); err != nil {
 		return nil, err
 	}
-	rank, err := s.store.DailyRank(ctx, p.ID, date)
+	rank, err := s.store.DailyRank(ctx, p.ID, date, ch.Mode)
 	if err != nil {
 		return nil, err
 	}
-	s.opt.Logger.Info("cubo resolvido", "user", p.ID, "date", date, "ms", solveMs, "moves", len(moves), "rank", rank)
+	s.opt.Logger.Info("cubo resolvido", "user", p.ID, "date", date, "mode", ch.Mode, "ms", solveMs, "moves", len(moves), "rank", rank)
 	return &SubmitResult{SolveTimeMs: solveMs, MoveCount: len(moves), DailyRank: rank}, nil
 }
 
@@ -375,27 +420,36 @@ func (s *Service) Submit(ctx context.Context, p Player, date string, list []stri
 
 type Leaderboard struct {
 	Date    string                     `json:"date,omitempty"`
+	Mode    string                     `json:"mode"`
 	Entries []storage.LeaderboardEntry `json:"entries"`
 	MyRank  int                        `json:"my_rank"`
 }
 
-func (s *Service) DailyLeaderboard(ctx context.Context, p Player, limit int) (*Leaderboard, error) {
+func (s *Service) DailyLeaderboard(ctx context.Context, p Player, mode string, limit int) (*Leaderboard, error) {
+	var err error
+	if mode, err = NormalizeMode(mode); err != nil {
+		return nil, err
+	}
 	date := s.Today()
-	entries, err := s.store.DailyLeaderboard(ctx, date, limit)
+	entries, err := s.store.DailyLeaderboard(ctx, date, mode, limit)
 	if err != nil {
 		return nil, err
 	}
-	rank, err := s.store.DailyRank(ctx, p.ID, date)
-	return &Leaderboard{Date: date, Entries: nonNil(entries), MyRank: rank}, err
+	rank, err := s.store.DailyRank(ctx, p.ID, date, mode)
+	return &Leaderboard{Date: date, Mode: mode, Entries: nonNil(entries), MyRank: rank}, err
 }
 
-func (s *Service) GlobalLeaderboard(ctx context.Context, p Player, limit int) (*Leaderboard, error) {
-	entries, err := s.store.GlobalLeaderboard(ctx, limit)
+func (s *Service) GlobalLeaderboard(ctx context.Context, p Player, mode string, limit int) (*Leaderboard, error) {
+	var err error
+	if mode, err = NormalizeMode(mode); err != nil {
+		return nil, err
+	}
+	entries, err := s.store.GlobalLeaderboard(ctx, mode, limit)
 	if err != nil {
 		return nil, err
 	}
-	rank, err := s.store.GlobalRank(ctx, p.ID)
-	return &Leaderboard{Entries: nonNil(entries), MyRank: rank}, err
+	rank, err := s.store.GlobalRank(ctx, p.ID, mode)
+	return &Leaderboard{Mode: mode, Entries: nonNil(entries), MyRank: rank}, err
 }
 
 func nonNil(e []storage.LeaderboardEntry) []storage.LeaderboardEntry {
@@ -432,7 +486,11 @@ func PartialPoints(initialDist, remaining int) int {
 // CloseDay consolida o dia: calcula passos restantes de quem não terminou,
 // distribui pontos e acumula no rank geral.
 func (s *Service) CloseDay(ctx context.Context, ch storage.Challenge) error {
-	attempts, err := s.store.ListAttempts(ctx, ch.Date)
+	mode, err := NormalizeMode(ch.Mode)
+	if err != nil {
+		return err
+	}
+	attempts, err := s.store.ListAttempts(ctx, ch.Date, mode)
 	if err != nil {
 		return err
 	}
@@ -441,7 +499,6 @@ func (s *Service) CloseDay(ctx context.Context, ch storage.Challenge) error {
 		return err
 	}
 	initialDist := len(scramble)
-	start := cube.Solved().ApplyAll(scramble)
 
 	results := make([]storage.AttemptResult, 0, len(attempts))
 	solvedRank := 0
@@ -457,23 +514,34 @@ func (s *Service) CloseDay(ctx context.Context, ch storage.Challenge) error {
 			if err != nil {
 				moves = nil
 			}
-			state := start.ApplyAll(moves)
-			if state.IsSolved() {
-				// Resolveu mas não chegou a enviar (ex.: fechou o app): conta como progresso total.
-				r.StepsRemaining = 0
-			} else if d, err := cube.Distance(state, s.opt.SolverBudget); err == nil {
-				r.StepsRemaining = d
+			if mode == Mode2x2 {
+				state := cube.Solved2x2().ApplyAll(scramble).ApplyAll(moves)
+				if state.IsSolved() {
+					r.StepsRemaining = 0
+				} else if d, err := cube.Distance2x2(state); err == nil {
+					r.StepsRemaining = d
+				} else {
+					r.StepsRemaining = initialDist
+				}
 			} else {
-				r.StepsRemaining = initialDist
+				state := cube.Solved().ApplyAll(scramble).ApplyAll(moves)
+				if state.IsSolved() {
+					// Resolveu mas não chegou a enviar (ex.: fechou o app): conta como progresso total.
+					r.StepsRemaining = 0
+				} else if d, err := cube.Distance(state, s.opt.SolverBudget); err == nil {
+					r.StepsRemaining = d
+				} else {
+					r.StepsRemaining = initialDist
+				}
 			}
 			r.Points = PartialPoints(initialDist, r.StepsRemaining)
 		}
 		results = append(results, r)
 	}
-	if err := s.store.CloseDay(ctx, ch.Date, results, s.now().UnixMilli()); err != nil {
+	if err := s.store.CloseDay(ctx, ch.Date, mode, results, s.now().UnixMilli()); err != nil {
 		return err
 	}
-	s.opt.Logger.Info("dia encerrado", "date", ch.Date, "attempts", len(attempts), "solved", solvedRank)
+	s.opt.Logger.Info("dia encerrado", "date", ch.Date, "mode", mode, "attempts", len(attempts), "solved", solvedRank)
 	return nil
 }
 
@@ -490,11 +558,15 @@ func (s *Service) Tick(ctx context.Context) error {
 	}
 	for _, ch := range pending {
 		if err := s.CloseDay(ctx, ch); err != nil {
-			return fmt.Errorf("fechar %s: %w", ch.Date, err)
+			return fmt.Errorf("fechar %s (%s): %w", ch.Date, ch.Mode, err)
 		}
 	}
-	_, err = s.EnsureChallenge(ctx, today)
-	return err
+	for _, m := range []string{Mode3x3, Mode2x2} {
+		if _, err := s.EnsureChallenge(ctx, today, m); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RunScheduler executa Tick periodicamente até o contexto ser cancelado.

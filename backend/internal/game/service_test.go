@@ -39,7 +39,7 @@ func TestDailyFlow(t *testing.T) {
 	bob := Player{ID: 2, Name: "Bob"}
 	carol := Player{ID: 3, Name: "Carol"}
 
-	v, err := svc.GetDaily(ctx, alice)
+	v, err := svc.GetDaily(ctx, alice, Mode3x3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,16 +49,16 @@ func TestDailyFlow(t *testing.T) {
 	date := v.Date
 
 	// Enviar sem iniciar.
-	if _, err := svc.Submit(ctx, alice, date, nil); !errors.Is(err, ErrNotStarted) {
+	if _, err := svc.Submit(ctx, alice, date, Mode3x3, nil); !errors.Is(err, ErrNotStarted) {
 		t.Fatalf("esperava ErrNotStarted, got %v", err)
 	}
 
 	for _, p := range []Player{alice, bob, carol} {
-		if _, err := svc.Start(ctx, p); err != nil {
+		if _, err := svc.Start(ctx, p, Mode3x3); err != nil {
 			t.Fatal(err)
 		}
 	}
-	v, _ = svc.GetDaily(ctx, alice)
+	v, _ = svc.GetDaily(ctx, alice, Mode3x3)
 	scramble, err := cube.ParseMoves(v.Scramble)
 	if err != nil || len(scramble) < 16 {
 		t.Fatalf("scramble inválido: %v %v", v.Scramble, err)
@@ -67,38 +67,38 @@ func TestDailyFlow(t *testing.T) {
 
 	// Resolução instantânea demais é rejeitada.
 	*clock = clock.Add(100 * time.Millisecond)
-	if _, err := svc.Submit(ctx, alice, date, solution); !errors.Is(err, ErrTooFast) {
+	if _, err := svc.Submit(ctx, alice, date, Mode3x3, solution); !errors.Is(err, ErrTooFast) {
 		t.Fatalf("esperava ErrTooFast, got %v", err)
 	}
 
 	// Movimentos que não resolvem.
 	*clock = clock.Add(30 * time.Second)
-	if _, err := svc.Submit(ctx, alice, date, []string{"R", "U"}); !errors.Is(err, ErrNotSolved) {
+	if _, err := svc.Submit(ctx, alice, date, Mode3x3, []string{"R", "U"}); !errors.Is(err, ErrNotSolved) {
 		t.Fatalf("esperava ErrNotSolved, got %v", err)
 	}
-	if _, err := svc.Submit(ctx, alice, date, []string{"X"}); !errors.Is(err, ErrInvalidMoves) {
+	if _, err := svc.Submit(ctx, alice, date, Mode3x3, []string{"X"}); !errors.Is(err, ErrInvalidMoves) {
 		t.Fatalf("esperava ErrInvalidMoves, got %v", err)
 	}
 
 	// Bob resolve primeiro (adicionando um R R' redundante), Alice depois.
 	bobMoves := append([]string{"R", "R'"}, solution...)
-	res, err := svc.Submit(ctx, bob, date, bobMoves)
+	res, err := svc.Submit(ctx, bob, date, Mode3x3, bobMoves)
 	if err != nil || res.DailyRank != 1 {
 		t.Fatalf("bob: %+v %v", res, err)
 	}
 	*clock = clock.Add(10 * time.Second)
-	res, err = svc.Submit(ctx, alice, date, solution)
+	res, err = svc.Submit(ctx, alice, date, Mode3x3, solution)
 	if err != nil || res.DailyRank != 2 {
 		t.Fatalf("alice: %+v %v", res, err)
 	}
 
 	// Carol só desfaz metade do embaralhamento.
 	half := solution[:len(solution)/2]
-	if err := svc.Sync(ctx, carol, date, half); err != nil {
+	if err := svc.Sync(ctx, carol, date, Mode3x3, half); err != nil {
 		t.Fatal(err)
 	}
 
-	board, err := svc.DailyLeaderboard(ctx, carol, 10)
+	board, err := svc.DailyLeaderboard(ctx, carol, Mode3x3, 10)
 	if err != nil || len(board.Entries) != 2 || board.Entries[0].UserID != bob.ID || board.MyRank != 0 {
 		t.Fatalf("leaderboard diário inesperado: %+v %v", board, err)
 	}
@@ -108,21 +108,21 @@ func TestDailyFlow(t *testing.T) {
 	if err := svc.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if ch, _ := svc.store.GetChallenge(ctx, date); ch.Status != "open" {
+	if ch, _ := svc.store.GetChallenge(ctx, date, Mode3x3); ch.Status != "open" {
 		t.Fatal("dia anterior não deveria fechar dentro da tolerância")
 	}
 	*clock = clock.Add(2 * time.Minute)
 	if err := svc.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if ch, _ := svc.store.GetChallenge(ctx, date); ch.Status != "closed" {
+	if ch, _ := svc.store.GetChallenge(ctx, date, Mode3x3); ch.Status != "closed" {
 		t.Fatal("dia anterior deveria estar fechado")
 	}
-	if err := svc.Sync(ctx, carol, date, solution); !errors.Is(err, ErrDayClosed) {
+	if err := svc.Sync(ctx, carol, date, Mode3x3, solution); !errors.Is(err, ErrDayClosed) {
 		t.Fatalf("esperava ErrDayClosed, got %v", err)
 	}
 
-	global, err := svc.GlobalLeaderboard(ctx, carol, 10)
+	global, err := svc.GlobalLeaderboard(ctx, carol, Mode3x3, 10)
 	if err != nil || len(global.Entries) != 3 {
 		t.Fatalf("rank global: %+v %v", global, err)
 	}
@@ -136,20 +136,20 @@ func TestDailyFlow(t *testing.T) {
 	if carolEntry.UserID != carol.ID || carolEntry.Points <= 0 || carolEntry.Points >= 500 {
 		t.Fatalf("carol deveria ter pontos parciais: %+v", carolEntry)
 	}
-	a, _ := svc.store.GetAttempt(ctx, carol.ID, date)
+	a, _ := svc.store.GetAttempt(ctx, carol.ID, date, Mode3x3)
 	t.Logf("carol: faltavam %d passos (de %d) => %d pontos", a.StepsRemaining, len(scramble), a.PointsAwarded)
 
 	// Fechar de novo é idempotente.
 	if err := svc.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
-	u, _ := svc.store.GetUser(ctx, bob.ID)
+	u, _ := svc.store.GetUserForMode(ctx, bob.ID, Mode3x3)
 	if u.TotalPoints != int64(SolvedPoints(1)) || u.GamesPlayed != 1 {
 		t.Fatalf("pontos duplicados: %+v", u)
 	}
 
 	// Novo dia com novo embaralhamento.
-	v2, _ := svc.Start(ctx, alice)
+	v2, _ := svc.Start(ctx, alice, Mode3x3)
 	if v2.Date == date || strings.Join(v2.Scramble, " ") == strings.Join(v.Scramble, " ") {
 		t.Fatal("novo dia deveria ter novo desafio")
 	}
@@ -187,7 +187,7 @@ func TestTwoHourReset(t *testing.T) {
 	if err := svc.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if ch, _ := svc.store.GetChallenge(ctx, "2026-12-11T14:00"); ch.Status != "closed" {
+	if ch, _ := svc.store.GetChallenge(ctx, "2026-12-11T14:00", Mode3x3); ch.Status != "closed" {
 		t.Fatal("rodada 14:00 deveria estar fechada")
 	}
 	if got := svc.Today(); got != "2026-12-11T16:00" {
@@ -209,7 +209,7 @@ func TestPauseResumeReset(t *testing.T) {
 	svc, clock := newTestService(t)
 	alice := Player{ID: 10, Name: "Alice"}
 
-	v, err := svc.Start(ctx, alice)
+	v, err := svc.Start(ctx, alice, Mode3x3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,13 +220,13 @@ func TestPauseResumeReset(t *testing.T) {
 	// Joga 10 segundos com metade dos movimentos e pausa.
 	*clock = clock.Add(10 * time.Second)
 	half := solution[:len(solution)/2]
-	if err := svc.Pause(ctx, alice, date, half); err != nil {
+	if err := svc.Pause(ctx, alice, date, Mode3x3, half); err != nil {
 		t.Fatal(err)
 	}
 
 	// Passam 5 minutos fora do app: o tempo não pode correr enquanto pausado.
 	*clock = clock.Add(5 * time.Minute)
-	v, err = svc.GetDaily(ctx, alice)
+	v, err = svc.GetDaily(ctx, alice, Mode3x3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,12 +235,12 @@ func TestPauseResumeReset(t *testing.T) {
 	}
 
 	// Retoma e resolve em +5 segundos: tempo total deve ser 15s (não 5m15s).
-	v, err = svc.Resume(ctx, alice, date)
+	v, err = svc.Resume(ctx, alice, date, Mode3x3)
 	if err != nil || v.Attempt.Paused {
 		t.Fatalf("esperava retomada ativa: %+v %v", v.Attempt, err)
 	}
 	*clock = clock.Add(5 * time.Second)
-	res, err := svc.Submit(ctx, alice, date, solution)
+	res, err := svc.Submit(ctx, alice, date, Mode3x3, solution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,18 +250,50 @@ func TestPauseResumeReset(t *testing.T) {
 
 	// Testa reset total com outro jogador.
 	bob := Player{ID: 11, Name: "Bob"}
-	if _, err := svc.Start(ctx, bob); err != nil {
+	if _, err := svc.Start(ctx, bob, Mode3x3); err != nil {
 		t.Fatal(err)
 	}
 	*clock = clock.Add(20 * time.Second)
-	if err := svc.Pause(ctx, bob, date, half); err != nil {
+	if err := svc.Pause(ctx, bob, date, Mode3x3, half); err != nil {
 		t.Fatal(err)
 	}
-	v, err = svc.Reset(ctx, bob, date)
+	v, err = svc.Reset(ctx, bob, date, Mode3x3)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if v.Attempt.Paused || v.Attempt.ElapsedMs != 0 || len(v.Attempt.Moves) != 0 {
 		t.Fatalf("reset não zerou tentativa: %+v", v.Attempt)
+	}
+}
+
+func TestDailyFlow2x2(t *testing.T) {
+	ctx := context.Background()
+	svc, clock := newTestService(t)
+	alice := Player{ID: 21, Name: "Alice2x2"}
+
+	v, err := svc.Start(ctx, alice, Mode2x2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Mode != Mode2x2 || len(v.Scramble) < 8 {
+		t.Fatalf("2x2 scramble inválido: %+v", v)
+	}
+	// Slice moves não são permitidos no 2x2.
+	*clock = clock.Add(5 * time.Second)
+	if _, err := svc.Submit(ctx, alice, v.Date, Mode2x2, []string{"M"}); !errors.Is(err, ErrInvalidMoves) {
+		t.Fatalf("esperava ErrInvalidMoves para M no 2x2, got %v", err)
+	}
+	scramble, _ := cube.ParseMoves(v.Scramble)
+	solution := cube.MovesToStrings(cube.InvertAlg(scramble))
+	// Adiciona rotação inteira no final (U D') para validar detecção de orientação livre no 2x2.
+	solution = append(solution, "U", "D'")
+	res, err := svc.Submit(ctx, alice, v.Date, Mode2x2, solution)
+	if err != nil || res.DailyRank != 1 {
+		t.Fatalf("submit 2x2 falhou: %+v %v", res, err)
+	}
+	// Leaderboard 3x3 continua vazio.
+	b3, _ := svc.DailyLeaderboard(ctx, alice, Mode3x3, 10)
+	if len(b3.Entries) != 0 {
+		t.Fatalf("leaderboard 3x3 deveria estar vazio: %+v", b3.Entries)
 	}
 }
