@@ -5,6 +5,9 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+    environment:
+      - STATIC_DIR=/app/dist
+      - DB_PATH=/data/magic-cube.db
     ports:
       - "127.0.0.1:8087:8080"
     volumes:
