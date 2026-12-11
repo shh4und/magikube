@@ -1,12 +1,14 @@
 import { api, devUserId, type Leaderboard } from '../api';
+import type { CubeMode } from '../cube/notation';
 import { myUserId } from '../telegram';
 import { $, escapeHtml, formatTime } from './format';
 
 type Tab = 'daily' | 'global';
 
-/** Drawer com o ranking do dia (tempo) e o ranking geral (pontos acumulados). */
+/** Drawer com o ranking do dia (tempo) e o ranking geral (pontos acumulados) por modalidade. */
 export class LeaderboardView {
   private tab: Tab = 'daily';
+  private mode: CubeMode = '3x3';
   private drawer = $('board');
   private list = $('board-list');
   private footer = $('board-footer');
@@ -21,16 +23,33 @@ export class LeaderboardView {
         void this.load();
       }),
     );
+    this.drawer.querySelectorAll<HTMLButtonElement>('.board-mode').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        this.mode = btn.dataset.mode as CubeMode;
+        this.syncModePills();
+        void this.load();
+      }),
+    );
   }
 
   get isOpen(): boolean {
     return !this.drawer.classList.contains('hidden');
   }
 
-  open(tab?: Tab): void {
+  private syncModePills(): void {
+    this.drawer.querySelectorAll<HTMLElement>('.board-mode').forEach((b) => {
+      b.classList.toggle('active', b.dataset.mode === this.mode);
+    });
+  }
+
+  open(tab?: Tab, mode?: CubeMode): void {
     if (tab) {
       this.tab = tab;
       this.drawer.querySelectorAll<HTMLElement>('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+    }
+    if (mode) {
+      this.mode = mode;
+      this.syncModePills();
     }
     this.drawer.classList.remove('hidden');
     this.drawer.setAttribute('aria-hidden', 'false');
@@ -44,11 +63,12 @@ export class LeaderboardView {
 
   private async load(): Promise<void> {
     const tab = this.tab;
+    const mode = this.mode;
     this.list.innerHTML = '<li class="empty">Carregando…</li>';
     this.footer.textContent = '';
     try {
-      const board = tab === 'daily' ? await api.dailyBoard() : await api.globalBoard();
-      if (tab === this.tab) this.render(board, tab);
+      const board = tab === 'daily' ? await api.dailyBoard(mode) : await api.globalBoard(mode);
+      if (tab === this.tab && mode === this.mode) this.render(board, tab);
     } catch (e) {
       this.list.innerHTML = `<li class="empty">Erro ao carregar: ${escapeHtml(String((e as Error).message))}</li>`;
     }
@@ -58,8 +78,8 @@ export class LeaderboardView {
     if (board.entries.length === 0) {
       this.list.innerHTML =
         tab === 'daily'
-          ? '<li class="empty">Ninguém resolveu hoje ainda. Seja o primeiro!</li>'
-          : '<li class="empty">O ranking geral é atualizado na virada do dia.</li>';
+          ? `<li class="empty">Ninguém resolveu o ${board.mode} hoje ainda. Seja o primeiro!</li>`
+          : `<li class="empty">O ranking geral (${board.mode}) é atualizado na virada do dia.</li>`;
     } else {
       const medal = (r: number) => (r === 1 ? '🥇' : r === 2 ? '🥈' : r === 3 ? '🥉' : `${r}`);
       this.list.innerHTML = board.entries
@@ -77,9 +97,9 @@ export class LeaderboardView {
         .join('');
     }
     this.footer.textContent = board.my_rank
-      ? `Sua posição: #${board.my_rank}`
+      ? `Sua posição (${board.mode}): #${board.my_rank}`
       : tab === 'daily'
-        ? 'Resolva o cubo para entrar no ranking de hoje.'
-        : 'Jogue um desafio para entrar no ranking geral.';
+        ? `Resolva o ${board.mode} para entrar no ranking de hoje.`
+        : `Jogue um desafio ${board.mode} para entrar no ranking geral.`;
   }
 }
