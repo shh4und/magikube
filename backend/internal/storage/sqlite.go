@@ -49,6 +49,7 @@ type Attempt struct {
 	ResumedAt      int64  // unix ms da sessão ativa (0 quando pausada)
 	Moves          string // notação WCA separada por espaço
 	MoveCount      int
+	UndoCount      int
 	Solved         bool
 	SolveTimeMs    int64
 	StepsRemaining int // -1 se não calculado
@@ -131,6 +132,7 @@ func (s *Store) migrate(ctx context.Context) error {
 			resumed_at       INTEGER NOT NULL DEFAULT 0,
 			moves            TEXT NOT NULL DEFAULT '',
 			move_count       INTEGER NOT NULL DEFAULT 0,
+			undo_count       INTEGER NOT NULL DEFAULT 0,
 			is_solved        INTEGER NOT NULL DEFAULT 0,
 			solve_time_ms    INTEGER NOT NULL DEFAULT 0,
 			steps_remaining  INTEGER NOT NULL DEFAULT -1,
@@ -157,10 +159,11 @@ func (s *Store) migrate(ctx context.Context) error {
 			return err
 		}
 	}
-	// Migração incremental para bancos existentes antes do suporte a pausa.
+	// Migração incremental para bancos existentes antes do suporte a pausa e undo.
 	for _, col := range []string{
 		`ALTER TABLE daily_attempts ADD COLUMN elapsed_ms INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE daily_attempts ADD COLUMN resumed_at INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE daily_attempts ADD COLUMN undo_count INTEGER NOT NULL DEFAULT 0`,
 	} {
 		_, _ = s.db.ExecContext(ctx, col)
 	}
@@ -207,6 +210,7 @@ func (s *Store) migrateToMultiMode(ctx context.Context) error {
 			resumed_at       INTEGER NOT NULL DEFAULT 0,
 			moves            TEXT NOT NULL DEFAULT '',
 			move_count       INTEGER NOT NULL DEFAULT 0,
+			undo_count       INTEGER NOT NULL DEFAULT 0,
 			is_solved        INTEGER NOT NULL DEFAULT 0,
 			solve_time_ms    INTEGER NOT NULL DEFAULT 0,
 			steps_remaining  INTEGER NOT NULL DEFAULT -1,
@@ -214,8 +218,8 @@ func (s *Store) migrateToMultiMode(ctx context.Context) error {
 			UNIQUE (user_id, challenge_date, mode),
 			FOREIGN KEY (challenge_date, mode) REFERENCES daily_challenges_new(date, mode)
 		)`,
-		`INSERT INTO daily_attempts_new (id, user_id, challenge_date, mode, started_at, finished_at, last_sync_at, elapsed_ms, resumed_at, moves, move_count, is_solved, solve_time_ms, steps_remaining, points_awarded)
-		 SELECT id, user_id, challenge_date, '3x3', started_at, finished_at, last_sync_at, elapsed_ms, resumed_at, moves, move_count, is_solved, solve_time_ms, steps_remaining, points_awarded FROM daily_attempts`,
+		`INSERT INTO daily_attempts_new (id, user_id, challenge_date, mode, started_at, finished_at, last_sync_at, elapsed_ms, resumed_at, moves, move_count, undo_count, is_solved, solve_time_ms, steps_remaining, points_awarded)
+		 SELECT id, user_id, challenge_date, '3x3', started_at, finished_at, last_sync_at, elapsed_ms, resumed_at, moves, move_count, undo_count, is_solved, solve_time_ms, steps_remaining, points_awarded FROM daily_attempts`,
 		`DROP TABLE daily_attempts`,
 		`DROP TABLE daily_challenges`,
 		`ALTER TABLE daily_challenges_new RENAME TO daily_challenges`,
@@ -315,13 +319,13 @@ func (s *Store) OpenChallengesBefore(ctx context.Context, date string) ([]Challe
 // ---------- Tentativas ----------
 
 const attemptCols = `id, user_id, challenge_date, mode, started_at, finished_at, last_sync_at, elapsed_ms, resumed_at, moves,
-	move_count, is_solved, solve_time_ms, steps_remaining, points_awarded`
+	move_count, undo_count, is_solved, solve_time_ms, steps_remaining, points_awarded`
 
 func scanAttempt(row interface{ Scan(...any) error }) (*Attempt, error) {
 	a := &Attempt{}
 	var solved int
 	err := row.Scan(&a.ID, &a.UserID, &a.Date, &a.Mode, &a.StartedAt, &a.FinishedAt, &a.LastSyncAt, &a.ElapsedMs, &a.ResumedAt, &a.Moves,
-		&a.MoveCount, &solved, &a.SolveTimeMs, &a.StepsRemaining, &a.PointsAwarded)
+		&a.MoveCount, &a.UndoCount, &solved, &a.SolveTimeMs, &a.StepsRemaining, &a.PointsAwarded)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -349,24 +353,25 @@ func (s *Store) CreateAttempt(ctx context.Context, userID int64, date, mode stri
 }
 
 // SaveProgress grava os movimentos de uma tentativa ainda não resolvida.
-func (s *Store) SaveProgress(ctx context.Context, attemptID int64, moves string, moveCount int, now int64) error {
+func (s *Store) SaveProgress(ctx context.Context, attemptID int64, moves string, moveCount, undoCount int, now int64) error {
 	_, err := s.db.ExecContext(ctx, `
-		UPDATE daily_attempts SET moves = ?, move_count = ?, last_sync_at = ?
-		WHERE id = ? AND is_solved = 0`, moves, moveCount, now, attemptID)
+		UPDATE daily_attempts SET moves = ?, move_count = ?, undo_count = ?, last_sync_at = ?
+		WHERE id = ? AND is_solved = 0`, moves, moveCount, undoCount, now, attemptID)
 	return err
 }
 
 // PauseAttempt acumula o tempo ativo desde resumed_at e pausa o cronômetro (resumed_at = 0).
-func (s *Store) PauseAttempt(ctx context.Context, attemptID int64, moves string, moveCount int, now int64) error {
+func (s *Store) PauseAttempt(ctx context.Context, attemptID int64, moves string, moveCount, undoCount int, now int64) error {
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE daily_attempts
 		SET elapsed_ms = elapsed_ms + CASE WHEN resumed_at > 0 AND ? > resumed_at THEN ? - resumed_at ELSE 0 END,
 		    resumed_at = 0,
 		    moves = ?,
 		    move_count = ?,
+		    undo_count = ?,
 		    last_sync_at = ?
 		WHERE id = ? AND is_solved = 0`,
-		now, now, moves, moveCount, now, attemptID)
+		now, now, moves, moveCount, undoCount, now, attemptID)
 	return err
 }
 
@@ -384,17 +389,17 @@ func (s *Store) ResumeAttempt(ctx context.Context, attemptID int64, now int64) e
 func (s *Store) ResetAttempt(ctx context.Context, attemptID int64, now int64) error {
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE daily_attempts
-		SET started_at = ?, resumed_at = ?, elapsed_ms = 0, last_sync_at = ?, moves = '', move_count = 0
+		SET started_at = ?, resumed_at = ?, elapsed_ms = 0, last_sync_at = ?, moves = '', move_count = 0, undo_count = 0
 		WHERE id = ? AND is_solved = 0`, now, now, now, attemptID)
 	return err
 }
 
 // MarkSolved registra a resolução (somente se ainda não resolvida).
-func (s *Store) MarkSolved(ctx context.Context, attemptID int64, moves string, moveCount int, finishedAt, solveMs int64) error {
+func (s *Store) MarkSolved(ctx context.Context, attemptID int64, moves string, moveCount, undoCount int, finishedAt, solveMs int64) error {
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE daily_attempts
-		SET moves = ?, move_count = ?, last_sync_at = ?, finished_at = ?, elapsed_ms = ?, resumed_at = 0, solve_time_ms = ?, is_solved = 1, steps_remaining = 0
-		WHERE id = ? AND is_solved = 0`, moves, moveCount, finishedAt, finishedAt, solveMs, solveMs, attemptID)
+		SET moves = ?, move_count = ?, undo_count = ?, last_sync_at = ?, finished_at = ?, elapsed_ms = ?, resumed_at = 0, solve_time_ms = ?, is_solved = 1, steps_remaining = 0
+		WHERE id = ? AND is_solved = 0`, moves, moveCount, undoCount, finishedAt, finishedAt, solveMs, solveMs, attemptID)
 	if err != nil {
 		return err
 	}

@@ -169,6 +169,7 @@ type AttemptView struct {
 	Solved      bool     `json:"solved"`
 	SolveTimeMs int64    `json:"solve_time_ms,omitempty"`
 	MoveCount   int      `json:"move_count"`
+	UndoCount   int      `json:"undo_count"`
 }
 
 type DailyView struct {
@@ -205,6 +206,7 @@ func (s *Service) buildView(ctx context.Context, p Player, ch *storage.Challenge
 			Solved:      a.Solved,
 			SolveTimeMs: a.SolveTimeMs,
 			MoveCount:   a.MoveCount,
+			UndoCount:   a.UndoCount,
 		}
 		if v.Attempt.Moves == nil {
 			v.Attempt.Moves = []string{}
@@ -301,7 +303,10 @@ func parseMoves(list []string, mode string) ([]cube.Move, error) {
 }
 
 // Sync salva o progresso parcial (usado para a pontuação estimada do fim do dia).
-func (s *Service) Sync(ctx context.Context, p Player, date, mode string, list []string) error {
+func (s *Service) Sync(ctx context.Context, p Player, date, mode string, list []string, undoCount int) error {
+	if undoCount < 0 {
+		undoCount = 0
+	}
 	ch, a, err := s.openAttempt(ctx, p, date, mode)
 	if err != nil {
 		return err
@@ -313,11 +318,14 @@ func (s *Service) Sync(ctx context.Context, p Player, date, mode string, list []
 	if err != nil {
 		return err
 	}
-	return s.store.SaveProgress(ctx, a.ID, cube.FormatAlg(moves), len(moves), s.now().UnixMilli())
+	return s.store.SaveProgress(ctx, a.ID, cube.FormatAlg(moves), len(moves), undoCount, s.now().UnixMilli())
 }
 
 // Pause salva o progresso atual e congela o cronômetro ao sair da sessão.
-func (s *Service) Pause(ctx context.Context, p Player, date, mode string, list []string) error {
+func (s *Service) Pause(ctx context.Context, p Player, date, mode string, list []string, undoCount int) error {
+	if undoCount < 0 {
+		undoCount = 0
+	}
 	ch, a, err := s.openAttempt(ctx, p, date, mode)
 	if err != nil {
 		return err
@@ -329,7 +337,7 @@ func (s *Service) Pause(ctx context.Context, p Player, date, mode string, list [
 	if err != nil {
 		return err
 	}
-	return s.store.PauseAttempt(ctx, a.ID, cube.FormatAlg(moves), len(moves), s.now().UnixMilli())
+	return s.store.PauseAttempt(ctx, a.ID, cube.FormatAlg(moves), len(moves), undoCount, s.now().UnixMilli())
 }
 
 // Resume retoma uma tentativa pausada a partir de onde o jogador parou.
@@ -363,18 +371,22 @@ func (s *Service) Reset(ctx context.Context, p Player, date, mode string) (*Dail
 type SubmitResult struct {
 	SolveTimeMs int64 `json:"solve_time_ms"`
 	MoveCount   int   `json:"move_count"`
+	UndoCount   int   `json:"undo_count"`
 	DailyRank   int   `json:"daily_rank"`
 }
 
 // Submit valida no servidor que scramble + movimentos resolvem o cubo e registra o tempo.
-func (s *Service) Submit(ctx context.Context, p Player, date, mode string, list []string) (*SubmitResult, error) {
+func (s *Service) Submit(ctx context.Context, p Player, date, mode string, list []string, undoCount int) (*SubmitResult, error) {
+	if undoCount < 0 {
+		undoCount = 0
+	}
 	ch, a, err := s.openAttempt(ctx, p, date, mode)
 	if err != nil {
 		return nil, err
 	}
 	if a.Solved {
 		rank, err := s.store.DailyRank(ctx, p.ID, date, ch.Mode)
-		return &SubmitResult{SolveTimeMs: a.SolveTimeMs, MoveCount: a.MoveCount, DailyRank: rank}, err
+		return &SubmitResult{SolveTimeMs: a.SolveTimeMs, MoveCount: a.MoveCount, UndoCount: a.UndoCount, DailyRank: rank}, err
 	}
 	moves, err := parseMoves(list, ch.Mode)
 	if err != nil {
@@ -394,7 +406,7 @@ func (s *Service) Submit(ctx context.Context, p Player, date, mode string, list 
 		solved = cube.Solved().ApplyAll(scramble).ApplyAll(moves).IsSolved()
 	}
 	if !solved {
-		_ = s.store.SaveProgress(ctx, a.ID, alg, len(moves), now)
+		_ = s.store.SaveProgress(ctx, a.ID, alg, len(moves), undoCount, now)
 		return nil, ErrNotSolved
 	}
 	solveMs := a.ElapsedMs
@@ -405,15 +417,15 @@ func (s *Service) Submit(ctx context.Context, p Player, date, mode string, list 
 		s.opt.Logger.Warn("resolução suspeita rejeitada", "user", p.ID, "mode", ch.Mode, "ms", solveMs, "moves", len(moves))
 		return nil, ErrTooFast
 	}
-	if err := s.store.MarkSolved(ctx, a.ID, alg, len(moves), now, solveMs); err != nil {
+	if err := s.store.MarkSolved(ctx, a.ID, alg, len(moves), undoCount, now, solveMs); err != nil {
 		return nil, err
 	}
 	rank, err := s.store.DailyRank(ctx, p.ID, date, ch.Mode)
 	if err != nil {
 		return nil, err
 	}
-	s.opt.Logger.Info("cubo resolvido", "user", p.ID, "date", date, "mode", ch.Mode, "ms", solveMs, "moves", len(moves), "rank", rank)
-	return &SubmitResult{SolveTimeMs: solveMs, MoveCount: len(moves), DailyRank: rank}, nil
+	s.opt.Logger.Info("cubo resolvido", "user", p.ID, "date", date, "mode", ch.Mode, "ms", solveMs, "moves", len(moves), "undos", undoCount, "rank", rank)
+	return &SubmitResult{SolveTimeMs: solveMs, MoveCount: len(moves), UndoCount: undoCount, DailyRank: rank}, nil
 }
 
 // ---------- Leaderboards ----------
@@ -481,6 +493,23 @@ func PartialPoints(initialDist, remaining int) int {
 	return int(math.Round(500 * progress))
 }
 
+// ApplyUndoPenalty desconta 50 pontos por cada desfazer usado.
+// Se resolvido, garante piso de 200 pontos; se parcial, piso de 0 pontos.
+func ApplyUndoPenalty(points, undoCount int, solved bool) int {
+	if undoCount <= 0 {
+		return points
+	}
+	penalized := points - 50*undoCount
+	minPoints := 0
+	if solved {
+		minPoints = 200
+	}
+	if penalized < minPoints {
+		return minPoints
+	}
+	return penalized
+}
+
 // ---------- Fechamento ----------
 
 // CloseDay consolida o dia: calcula passos restantes de quem não terminou,
@@ -536,6 +565,7 @@ func (s *Service) CloseDay(ctx context.Context, ch storage.Challenge) error {
 			}
 			r.Points = PartialPoints(initialDist, r.StepsRemaining)
 		}
+		r.Points = ApplyUndoPenalty(r.Points, a.UndoCount, r.Solved)
 		results = append(results, r)
 	}
 	if err := s.store.CloseDay(ctx, ch.Date, mode, results, s.now().UnixMilli()); err != nil {

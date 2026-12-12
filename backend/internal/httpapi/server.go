@@ -110,9 +110,10 @@ func securityHeaders(next http.Handler) http.Handler {
 // ---------- Handlers ----------
 
 type movesRequest struct {
-	Date  string   `json:"date"`
-	Mode  string   `json:"mode"`
-	Moves []string `json:"moves"`
+	Date      string   `json:"date"`
+	Mode      string   `json:"mode"`
+	Moves     []string `json:"moves"`
+	UndoCount int      `json:"undo_count"`
 }
 
 func modeParam(r *http.Request) string {
@@ -142,7 +143,7 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "JSON inválido")
 		return
 	}
-	err := s.game.Sync(r.Context(), player(r), req.Date, firstNonEmpty(req.Mode, modeParam(r)), req.Moves)
+	err := s.game.Sync(r.Context(), player(r), req.Date, firstNonEmpty(req.Mode, modeParam(r)), req.Moves, req.UndoCount)
 	s.respond(w, map[string]bool{"ok": err == nil}, err)
 }
 
@@ -152,7 +153,7 @@ func (s *Server) handlePause(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "JSON inválido")
 		return
 	}
-	err := s.game.Pause(r.Context(), player(r), req.Date, firstNonEmpty(req.Mode, modeParam(r)), req.Moves)
+	err := s.game.Pause(r.Context(), player(r), req.Date, firstNonEmpty(req.Mode, modeParam(r)), req.Moves, req.UndoCount)
 	s.respond(w, map[string]bool{"ok": err == nil}, err)
 }
 
@@ -182,7 +183,7 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "JSON inválido")
 		return
 	}
-	res, err := s.game.Submit(r.Context(), player(r), req.Date, firstNonEmpty(req.Mode, modeParam(r)), req.Moves)
+	res, err := s.game.Submit(r.Context(), player(r), req.Date, firstNonEmpty(req.Mode, modeParam(r)), req.Moves, req.UndoCount)
 	s.respond(w, res, err)
 }
 

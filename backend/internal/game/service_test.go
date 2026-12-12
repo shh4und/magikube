@@ -49,7 +49,7 @@ func TestDailyFlow(t *testing.T) {
 	date := v.Date
 
 	// Enviar sem iniciar.
-	if _, err := svc.Submit(ctx, alice, date, Mode3x3, nil); !errors.Is(err, ErrNotStarted) {
+	if _, err := svc.Submit(ctx, alice, date, Mode3x3, nil, 0); !errors.Is(err, ErrNotStarted) {
 		t.Fatalf("esperava ErrNotStarted, got %v", err)
 	}
 
@@ -67,34 +67,34 @@ func TestDailyFlow(t *testing.T) {
 
 	// Resolução instantânea demais é rejeitada.
 	*clock = clock.Add(100 * time.Millisecond)
-	if _, err := svc.Submit(ctx, alice, date, Mode3x3, solution); !errors.Is(err, ErrTooFast) {
+	if _, err := svc.Submit(ctx, alice, date, Mode3x3, solution, 0); !errors.Is(err, ErrTooFast) {
 		t.Fatalf("esperava ErrTooFast, got %v", err)
 	}
 
 	// Movimentos que não resolvem.
 	*clock = clock.Add(30 * time.Second)
-	if _, err := svc.Submit(ctx, alice, date, Mode3x3, []string{"R", "U"}); !errors.Is(err, ErrNotSolved) {
+	if _, err := svc.Submit(ctx, alice, date, Mode3x3, []string{"R", "U"}, 0); !errors.Is(err, ErrNotSolved) {
 		t.Fatalf("esperava ErrNotSolved, got %v", err)
 	}
-	if _, err := svc.Submit(ctx, alice, date, Mode3x3, []string{"X"}); !errors.Is(err, ErrInvalidMoves) {
+	if _, err := svc.Submit(ctx, alice, date, Mode3x3, []string{"X"}, 0); !errors.Is(err, ErrInvalidMoves) {
 		t.Fatalf("esperava ErrInvalidMoves, got %v", err)
 	}
 
 	// Bob resolve primeiro (adicionando um R R' redundante), Alice depois.
 	bobMoves := append([]string{"R", "R'"}, solution...)
-	res, err := svc.Submit(ctx, bob, date, Mode3x3, bobMoves)
+	res, err := svc.Submit(ctx, bob, date, Mode3x3, bobMoves, 0)
 	if err != nil || res.DailyRank != 1 {
 		t.Fatalf("bob: %+v %v", res, err)
 	}
 	*clock = clock.Add(10 * time.Second)
-	res, err = svc.Submit(ctx, alice, date, Mode3x3, solution)
+	res, err = svc.Submit(ctx, alice, date, Mode3x3, solution, 0)
 	if err != nil || res.DailyRank != 2 {
 		t.Fatalf("alice: %+v %v", res, err)
 	}
 
 	// Carol só desfaz metade do embaralhamento.
 	half := solution[:len(solution)/2]
-	if err := svc.Sync(ctx, carol, date, Mode3x3, half); err != nil {
+	if err := svc.Sync(ctx, carol, date, Mode3x3, half, 0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -118,7 +118,7 @@ func TestDailyFlow(t *testing.T) {
 	if ch, _ := svc.store.GetChallenge(ctx, date, Mode3x3); ch.Status != "closed" {
 		t.Fatal("dia anterior deveria estar fechado")
 	}
-	if err := svc.Sync(ctx, carol, date, Mode3x3, solution); !errors.Is(err, ErrDayClosed) {
+	if err := svc.Sync(ctx, carol, date, Mode3x3, solution, 0); !errors.Is(err, ErrDayClosed) {
 		t.Fatalf("esperava ErrDayClosed, got %v", err)
 	}
 
@@ -220,7 +220,7 @@ func TestPauseResumeReset(t *testing.T) {
 	// Joga 10 segundos com metade dos movimentos e pausa.
 	*clock = clock.Add(10 * time.Second)
 	half := solution[:len(solution)/2]
-	if err := svc.Pause(ctx, alice, date, Mode3x3, half); err != nil {
+	if err := svc.Pause(ctx, alice, date, Mode3x3, half, 0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -240,7 +240,7 @@ func TestPauseResumeReset(t *testing.T) {
 		t.Fatalf("esperava retomada ativa: %+v %v", v.Attempt, err)
 	}
 	*clock = clock.Add(5 * time.Second)
-	res, err := svc.Submit(ctx, alice, date, Mode3x3, solution)
+	res, err := svc.Submit(ctx, alice, date, Mode3x3, solution, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestPauseResumeReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	*clock = clock.Add(20 * time.Second)
-	if err := svc.Pause(ctx, bob, date, Mode3x3, half); err != nil {
+	if err := svc.Pause(ctx, bob, date, Mode3x3, half, 0); err != nil {
 		t.Fatal(err)
 	}
 	v, err = svc.Reset(ctx, bob, date, Mode3x3)
@@ -280,14 +280,14 @@ func TestDailyFlow2x2(t *testing.T) {
 	}
 	// Slice moves não são permitidos no 2x2.
 	*clock = clock.Add(5 * time.Second)
-	if _, err := svc.Submit(ctx, alice, v.Date, Mode2x2, []string{"M"}); !errors.Is(err, ErrInvalidMoves) {
+	if _, err := svc.Submit(ctx, alice, v.Date, Mode2x2, []string{"M"}, 0); !errors.Is(err, ErrInvalidMoves) {
 		t.Fatalf("esperava ErrInvalidMoves para M no 2x2, got %v", err)
 	}
 	scramble, _ := cube.ParseMoves(v.Scramble)
 	solution := cube.MovesToStrings(cube.InvertAlg(scramble))
 	// Adiciona rotação inteira no final (U D') para validar detecção de orientação livre no 2x2.
 	solution = append(solution, "U", "D'")
-	res, err := svc.Submit(ctx, alice, v.Date, Mode2x2, solution)
+	res, err := svc.Submit(ctx, alice, v.Date, Mode2x2, solution, 0)
 	if err != nil || res.DailyRank != 1 {
 		t.Fatalf("submit 2x2 falhou: %+v %v", res, err)
 	}
@@ -295,5 +295,109 @@ func TestDailyFlow2x2(t *testing.T) {
 	b3, _ := svc.DailyLeaderboard(ctx, alice, Mode3x3, 10)
 	if len(b3.Entries) != 0 {
 		t.Fatalf("leaderboard 3x3 deveria estar vazio: %+v", b3.Entries)
+	}
+}
+
+func TestApplyUndoPenalty(t *testing.T) {
+	if got := ApplyUndoPenalty(1500, 0, true); got != 1500 {
+		t.Fatalf("0 undos solved: expected 1500, got %d", got)
+	}
+	if got := ApplyUndoPenalty(1500, -3, true); got != 1500 {
+		t.Fatalf("negative undos solved: expected 1500, got %d", got)
+	}
+	if got := ApplyUndoPenalty(1500, 3, true); got != 1350 {
+		t.Fatalf("3 undos solved: expected 1350, got %d", got)
+	}
+	if got := ApplyUndoPenalty(1000, 100, true); got != 200 {
+		t.Fatalf("many undos solved floor: expected 200, got %d", got)
+	}
+	if got := ApplyUndoPenalty(300, 2, false); got != 200 {
+		t.Fatalf("2 undos partial: expected 200, got %d", got)
+	}
+	if got := ApplyUndoPenalty(300, 10, false); got != 0 {
+		t.Fatalf("many undos partial floor: expected 0, got %d", got)
+	}
+}
+
+func TestUndoCountPersistenceResetAndScoring(t *testing.T) {
+	ctx := context.Background()
+	svc, clock := newTestService(t)
+	alice := Player{ID: 31, Name: "AliceUndo"}
+	bob := Player{ID: 32, Name: "BobUndo"}
+
+	v, err := svc.Start(ctx, alice, Mode3x3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Start(ctx, bob, Mode3x3); err != nil {
+		t.Fatal(err)
+	}
+	date := v.Date
+	scramble, _ := cube.ParseMoves(v.Scramble)
+	solution := cube.MovesToStrings(cube.InvertAlg(scramble))
+	half := solution[:len(solution)/2]
+
+	// Sync persiste undo_count e clamp negativo para 0.
+	if err := svc.Sync(ctx, alice, date, Mode3x3, half, -5); err != nil {
+		t.Fatal(err)
+	}
+	v, _ = svc.GetDaily(ctx, alice, Mode3x3)
+	if v.Attempt.UndoCount != 0 {
+		t.Fatalf("esperava undo_count 0 após clamp, got %d", v.Attempt.UndoCount)
+	}
+
+	if err := svc.Sync(ctx, alice, date, Mode3x3, half, 4); err != nil {
+		t.Fatal(err)
+	}
+	v, _ = svc.GetDaily(ctx, alice, Mode3x3)
+	if v.Attempt.UndoCount != 4 {
+		t.Fatalf("esperava undo_count 4 após sync, got %d", v.Attempt.UndoCount)
+	}
+
+	// Pause persiste undo_count.
+	*clock = clock.Add(15 * time.Second)
+	if err := svc.Pause(ctx, alice, date, Mode3x3, half, 6); err != nil {
+		t.Fatal(err)
+	}
+	v, _ = svc.GetDaily(ctx, alice, Mode3x3)
+	if v.Attempt.UndoCount != 6 {
+		t.Fatalf("esperava undo_count 6 após pause, got %d", v.Attempt.UndoCount)
+	}
+
+	// Reset zera undo_count.
+	v, err = svc.Reset(ctx, alice, date, Mode3x3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Attempt.UndoCount != 0 {
+		t.Fatalf("esperava undo_count 0 após reset, got %d", v.Attempt.UndoCount)
+	}
+
+	// Alice resolve com 3 undos; Bob fica parcial com 10 undos (zera pontos parciais).
+	*clock = clock.Add(20 * time.Second)
+	res, err := svc.Submit(ctx, alice, date, Mode3x3, solution, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.UndoCount != 3 {
+		t.Fatalf("esperava SubmitResult.UndoCount 3, got %d", res.UndoCount)
+	}
+	if err := svc.Sync(ctx, bob, date, Mode3x3, half, 10); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fecha o dia e verifica penalidade aplicada.
+	*clock = time.Date(2026, 12, 12, 0, 5, 0, 0, clock.Location())
+	if err := svc.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	aAlice, _ := svc.store.GetAttempt(ctx, alice.ID, date, Mode3x3)
+	wantAlice := ApplyUndoPenalty(SolvedPoints(1), 3, true) // 1500 - 150 = 1350
+	if aAlice.PointsAwarded != wantAlice {
+		t.Fatalf("alice points: expected %d, got %d", wantAlice, aAlice.PointsAwarded)
+	}
+	aBob, _ := svc.store.GetAttempt(ctx, bob.ID, date, Mode3x3)
+	if aBob.PointsAwarded != 0 {
+		t.Fatalf("bob partial points with 10 undos: expected 0, got %d", aBob.PointsAwarded)
 	}
 }
