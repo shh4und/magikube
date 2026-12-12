@@ -24,6 +24,7 @@ class App {
   private dayLabelEl = $('day-label');
   private statusEl = $('status-line');
   private movesEl = $('moves');
+  private pauseBtn = $<HTMLButtonElement>('btn-pause');
   private undoBtn = $<HTMLButtonElement>('btn-undo');
   private scrambleBtn = $<HTMLButtonElement>('btn-scramble');
   private overlay = $('overlay');
@@ -39,6 +40,8 @@ class App {
 
   private daily: DailyView | null = null;
   private moves: string[] = [];
+  private undoStack: string[] = [];
+  private undoCount = 0;
   private serverOffsetMs = 0;
   private elapsedMs = 0;
   private resumedAt = 0;
@@ -61,6 +64,7 @@ class App {
     this.input.onMove = (move) => this.applyPlayerMove(move);
     this.engine.onIdle = () => this.onCubeIdle();
 
+    this.pauseBtn.addEventListener('click', () => void this.pauseGame());
     this.undoBtn.addEventListener('click', () => this.undo());
     this.scrambleBtn.addEventListener('click', () => this.startTraining());
     $('btn-camera').addEventListener('click', () => this.engine.resetCamera());
@@ -148,6 +152,8 @@ class App {
     const size = modeToSize(this.cubeMode);
     const scramble = generateLocalScramble(size);
     this.moves = [];
+    this.undoStack = [];
+    this.undoCount = 0;
     this.solved = false;
     this.paused = false;
     this.dirty = false;
@@ -198,7 +204,10 @@ class App {
       this.engine.reset();
       this.input.enabled = false;
       this.solved = false;
+      this.paused = false;
       this.moves = [];
+      this.undoStack = [];
+      this.undoCount = 0;
       this.timerEl.textContent = formatTime(0);
       this.updateHud();
       const resetIn = formatCountdown(view.ends_at - view.server_now);
@@ -241,6 +250,8 @@ class App {
   private applyAttempt(view: DailyView): void {
     const attempt = view.attempt!;
     this.moves = [...attempt.moves];
+    this.undoStack = [...attempt.moves];
+    this.undoCount = attempt.undo_count ?? 0;
     this.elapsedMs = attempt.elapsed_ms;
     this.resumedAt = attempt.resumed_at;
     this.paused = attempt.paused;
@@ -258,7 +269,7 @@ class App {
       setClosingConfirmation(false);
       this.stopTimer();
       this.timerEl.textContent = formatTime(attempt.solve_time_ms ?? 0);
-      this.showSolvedOverlay(attempt.solve_time_ms ?? 0, attempt.move_count, view.daily_rank);
+      this.showSolvedOverlay(attempt.solve_time_ms ?? 0, attempt.move_count, view.daily_rank, this.undoCount);
       return;
     }
 
@@ -278,19 +289,61 @@ class App {
     this.startTimer();
   }
 
+  private async pauseGame(): Promise<void> {
+    if (!this.input.enabled || this.solved || this.paused || this.submitting) return;
+    if (this.playMode === 'daily') {
+      if (!this.daily) return;
+      this.pauseLocally();
+      this.dirty = false;
+      try {
+        await api.pause(this.daily.date, this.cubeMode, this.moves, this.undoCount);
+      } catch {
+        this.dirty = true;
+      }
+      this.showPausedOverlay();
+      return;
+    }
+
+    if (this.trainingStartedAt > 0) {
+      this.elapsedMs += Math.max(0, Math.round(performance.now() - this.trainingStartedAt));
+      this.trainingStartedAt = 0;
+    }
+    this.paused = true;
+    this.input.enabled = false;
+    this.stopTimer();
+    this.timerEl.textContent = formatTime(this.elapsedMs);
+    this.updateHud();
+    this.showPausedOverlay();
+  }
+
+  private resumeTraining(): void {
+    this.paused = false;
+    this.hideOverlay();
+    this.input.enabled = true;
+    if (this.elapsedMs > 0 || this.moves.length > 0) {
+      this.trainingStartedAt = performance.now();
+      this.statusEl.textContent = 'Resolvendo…';
+      this.startTrainingTimer();
+    }
+    this.updateHud();
+  }
+
   private showPausedOverlay(): void {
     const stats = [
       { label: 'Tempo salvo', value: formatTime(this.elapsedMs) },
       { label: 'Movimentos', value: String(this.moves.length) },
     ];
+    const isDaily = this.playMode === 'daily';
     this.showOverlay(
-      'Sessão pausada',
-      'Seu tempo foi parado ao sair. Deseja continuar de onde parou ou reiniciar o desafio de hoje do zero?',
+      'Jogo pausado',
+      isDaily
+        ? 'Seu cronômetro foi pausado. Deseja continuar de onde parou ou reiniciar o desafio de hoje do zero?'
+        : 'Seu treino foi pausado. Deseja continuar de onde parou ou começar um novo embaralhamento?',
       stats,
-      'Continuar de onde parou',
-      () => void this.resumeChallenge(),
+      'Continuar',
+      () => (isDaily ? void this.resumeChallenge() : this.resumeTraining()),
       'Reiniciar do zero',
-      () => void this.resetChallenge(),
+      () => (isDaily ? void this.resetChallenge() : this.startTraining()),
     );
   }
 
@@ -330,7 +383,7 @@ class App {
     if (!this.daily || !this.isPlayingDaily()) return;
     this.pauseLocally();
     try {
-      await api.pause(this.daily.date, this.cubeMode, this.moves);
+      await api.pause(this.daily.date, this.cubeMode, this.moves, this.undoCount);
     } catch {
       // mantém estado pausado localmente mesmo se a rede falhar
     }
@@ -359,6 +412,7 @@ class App {
       this.startTrainingTimer();
     }
     this.moves.push(move);
+    this.undoStack.push(move);
     if (this.playMode === 'daily') this.dirty = true;
     this.engine.enqueue(move);
     haptic('move');
@@ -366,10 +420,13 @@ class App {
   }
 
   private undo(): void {
-    if (!this.input.enabled || this.solved || this.submitting || this.moves.length === 0) return;
-    const last = this.moves.pop()!;
+    if (!this.input.enabled || this.solved || this.paused || this.submitting || this.undoStack.length === 0) return;
+    const last = this.undoStack.pop()!;
+    const inv = inverseMove(last);
+    this.moves.push(inv);
+    this.undoCount += 1;
     if (this.playMode === 'daily') this.dirty = true;
-    this.engine.enqueue(inverseMove(last));
+    this.engine.enqueue(inv);
     haptic('move');
     this.updateHud();
   }
@@ -389,7 +446,7 @@ class App {
     this.solved = true;
     this.input.enabled = false;
     this.stopTimer();
-    const totalMs = this.trainingStartedAt > 0 ? Math.round(performance.now() - this.trainingStartedAt) : 0;
+    const totalMs = this.elapsedMs + (this.trainingStartedAt > 0 ? Math.round(performance.now() - this.trainingStartedAt) : 0);
     this.timerEl.textContent = formatTime(totalMs);
     this.statusEl.textContent = 'Treino concluído';
     this.updateHud();
@@ -414,14 +471,15 @@ class App {
     this.input.enabled = false;
     this.stopTimer();
     try {
-      const res = await api.submit(this.daily.date, this.cubeMode, this.moves);
+      const res = await api.submit(this.daily.date, this.cubeMode, this.moves, this.undoCount);
       this.solved = true;
       this.dirty = false;
+      this.undoCount = res.undo_count ?? this.undoCount;
       setClosingConfirmation(false);
       this.timerEl.textContent = formatTime(res.solve_time_ms);
       this.updateHud();
       haptic('success');
-      this.showSolvedOverlay(res.solve_time_ms, res.move_count, res.daily_rank);
+      this.showSolvedOverlay(res.solve_time_ms, res.move_count, res.daily_rank, this.undoCount);
     } catch (e) {
       this.input.enabled = true;
       this.startTimer();
@@ -432,12 +490,18 @@ class App {
     }
   }
 
-  private showSolvedOverlay(timeMs: number, moveCount: number, dailyRank: number): void {
+  private showSolvedOverlay(timeMs: number, moveCount: number, dailyRank: number, undoCount = 0): void {
     const stats = [
       { label: 'Tempo', value: formatTime(timeMs) },
       { label: 'Movimentos', value: String(moveCount) },
       { label: 'Posição hoje', value: dailyRank > 0 ? `#${dailyRank}` : '—' },
     ];
+    if (undoCount > 0) {
+      stats.push({
+        label: 'Desfazer (-50 pts/uso)',
+        value: `${undoCount}× (-${undoCount * 50} pts)`,
+      });
+    }
     this.showOverlay(
       `Cubo ${this.cubeMode} resolvido!`,
       'Seu tempo já está no ranking da rodada. Os pontos são consolidados no rank geral quando o tempo zerar.',
@@ -456,7 +520,7 @@ class App {
     if (this.playMode !== 'daily' || !this.dirty || !this.daily || this.solved || this.submitting) return;
     this.dirty = false;
     try {
-      await api.sync(this.daily.date, this.cubeMode, this.moves);
+      await api.sync(this.daily.date, this.cubeMode, this.moves, this.undoCount);
     } catch {
       this.dirty = true;
     }
@@ -480,21 +544,22 @@ class App {
     if (!this.daily || !this.isPlayingDaily()) return;
     this.pauseLocally();
     this.dirty = false;
-    void api.pause(this.daily.date, this.cubeMode, this.moves, true).catch(() => {
+    void api.pause(this.daily.date, this.cubeMode, this.moves, this.undoCount, true).catch(() => {
       this.dirty = true;
     });
   }
 
   private updateHud(): void {
     this.movesEl.textContent = String(this.moves.length);
-    this.undoBtn.disabled = !this.input.enabled || this.solved || this.moves.length === 0;
+    this.undoBtn.disabled = !this.input.enabled || this.solved || this.paused || this.undoStack.length === 0;
+    this.pauseBtn.disabled = !this.input.enabled || this.solved || this.paused || this.submitting;
   }
 
   private startTrainingTimer(): void {
     this.stopTimer();
     const tick = () => {
-      if (this.solved || this.playMode !== 'training') return;
-      this.timerEl.textContent = formatTime(performance.now() - this.trainingStartedAt);
+      if (this.solved || this.paused || this.playMode !== 'training') return;
+      this.timerEl.textContent = formatTime(this.elapsedMs + (performance.now() - this.trainingStartedAt));
       this.timerRaf = requestAnimationFrame(tick);
     };
     this.timerRaf = requestAnimationFrame(tick);

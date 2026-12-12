@@ -10,6 +10,7 @@ import {
   Trophy,
   Undo2,
   X,
+  Zap,
   createIcons,
 } from 'lucide';
 
@@ -25,6 +26,7 @@ const ICONS = {
   Trophy,
   Undo2,
   X,
+  Zap,
 };
 
 /** Substitui todos os elementos [data-lucide] no DOM por ícones SVG do Lucide. */

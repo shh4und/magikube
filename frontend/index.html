@@ -7,16 +7,23 @@
       content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
     />
     <title>Cubo Diário</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=JetBrains+Mono:wght@600;700;800&display=swap"
+      rel="stylesheet"
+    />
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
   </head>
   <body>
     <div id="app">
+      <div class="retro-grid" aria-hidden="true"></div>
       <div class="ambient-glow" aria-hidden="true"></div>
       <canvas id="scene"></canvas>
 
       <header class="hud">
         <div class="hud-top">
-          <div class="hud-metric">
+          <div class="hud-metric hud-metric-time">
             <span class="hud-label">Tempo</span>
             <span id="timer" class="hud-value mono">0:00.0</span>
           </div>
@@ -26,7 +33,7 @@
             <span class="hud-value small" id="status-line">Carregando…</span>
           </div>
 
-          <div class="hud-metric hud-right">
+          <div class="hud-metric hud-right hud-metric-moves">
             <span class="hud-label">Movimentos</span>
             <span id="moves" class="hud-value mono">0</span>
           </div>
@@ -44,27 +51,31 @@
             </button>
           </div>
 
-          <div class="segmented" role="group" aria-label="Tamanho do cubo">
+          <div class="segmented segmented-size" role="group" aria-label="Tamanho do cubo">
             <button id="size-3x3" class="seg-btn active" data-size="3x3">3×3</button>
             <button id="size-2x2" class="seg-btn" data-size="2x2">2×2</button>
           </div>
         </div>
       </header>
 
-      <nav class="toolbar">
-        <button id="btn-undo" class="tool" disabled aria-label="Desfazer">
+      <nav class="toolbar" aria-label="Controles do jogo">
+        <button id="btn-pause" class="tool tool-pause" disabled aria-label="Pausar">
+          <i data-lucide="pause"></i>
+          <span>Pausar</span>
+        </button>
+        <button id="btn-undo" class="tool tool-undo" disabled aria-label="Desfazer">
           <i data-lucide="undo-2"></i>
           <span>Desfazer</span>
         </button>
-        <button id="btn-scramble" class="tool hidden" aria-label="Novo embaralhamento">
+        <button id="btn-scramble" class="tool tool-scramble hidden" aria-label="Novo embaralhamento">
           <i data-lucide="shuffle"></i>
           <span>Embaralhar</span>
         </button>
-        <button id="btn-camera" class="tool" aria-label="Centralizar câmera">
+        <button id="btn-camera" class="tool tool-camera" aria-label="Centralizar câmera">
           <i data-lucide="rotate-ccw"></i>
           <span>Câmera</span>
         </button>
-        <button id="btn-board" class="tool" aria-label="Ranking">
+        <button id="btn-board" class="tool tool-board" aria-label="Ranking">
           <i data-lucide="trophy"></i>
           <span>Ranking</span>
         </button>

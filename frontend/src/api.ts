@@ -10,6 +10,7 @@ export interface AttemptView {
   solved: boolean;
   solve_time_ms?: number;
   move_count: number;
+  undo_count?: number;
 }
 
 export interface DailyView {
@@ -30,6 +31,7 @@ export interface SubmitResult {
   solve_time_ms: number;
   move_count: number;
   daily_rank: number;
+  undo_count?: number;
 }
 
 export interface LeaderboardEntry {
@@ -87,14 +89,14 @@ async function request<T>(method: string, path: string, body?: unknown, keepaliv
 export const api = {
   daily: (mode: CubeMode) => request<DailyView>('GET', `/api/daily?mode=${mode}`),
   start: (mode: CubeMode) => request<DailyView>('POST', `/api/daily/start?mode=${mode}`),
-  sync: (date: string, mode: CubeMode, moves: string[], keepalive = false) =>
-    request<{ ok: boolean }>('POST', '/api/daily/sync', { date, mode, moves }, keepalive),
-  pause: (date: string, mode: CubeMode, moves: string[], keepalive = false) =>
-    request<{ ok: boolean }>('POST', '/api/daily/pause', { date, mode, moves }, keepalive),
+  sync: (date: string, mode: CubeMode, moves: string[], undoCount = 0, keepalive = false) =>
+    request<{ ok: boolean }>('POST', '/api/daily/sync', { date, mode, moves, undo_count: undoCount }, keepalive),
+  pause: (date: string, mode: CubeMode, moves: string[], undoCount = 0, keepalive = false) =>
+    request<{ ok: boolean }>('POST', '/api/daily/pause', { date, mode, moves, undo_count: undoCount }, keepalive),
   resume: (date: string, mode: CubeMode) => request<DailyView>('POST', '/api/daily/resume', { date, mode }),
   reset: (date: string, mode: CubeMode) => request<DailyView>('POST', '/api/daily/reset', { date, mode }),
-  submit: (date: string, mode: CubeMode, moves: string[]) =>
-    request<SubmitResult>('POST', '/api/daily/submit', { date, mode, moves }),
+  submit: (date: string, mode: CubeMode, moves: string[], undoCount = 0) =>
+    request<SubmitResult>('POST', '/api/daily/submit', { date, mode, moves, undo_count: undoCount }),
   dailyBoard: (mode: CubeMode) => request<Leaderboard>('GET', `/api/leaderboard/daily?mode=${mode}&limit=50`),
   globalBoard: (mode: CubeMode) => request<Leaderboard>('GET', `/api/leaderboard/global?mode=${mode}&limit=50`),
 };
