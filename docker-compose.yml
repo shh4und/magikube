@@ -1,6 +1,8 @@
 services:
   magic-cube:
-    build: .
+    build:
+      context: .
+      dockerfile: ${DOCKERFILE:-Dockerfile.runtime}
     container_name: magic-cube
     restart: unless-stopped
     env_file:

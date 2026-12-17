@@ -1,0 +1,111 @@
+name: Build and Deploy
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**'
+  workflow_dispatch:
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend
+        run: |
+          set -e
+          cd frontend
+          npm ci
+          npm run build
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Test and cross-compile Go binary for ARM64 (Orange Pi)
+        run: |
+          set -e
+          mkdir -p dist
+          cd backend
+          go vet ./...
+          go test ./...
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o ../dist/magic-cube ./cmd/server
+          chmod +x ../dist/magic-cube
+
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          set -e
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+
+      - name: Sync release artifacts to Orange Pi
+        env:
+          VM_HOST: ${{ secrets.VM_HOST }}
+          VM_USER: ${{ secrets.VM_USER }}
+          VM_PORT: ${{ secrets.VM_PORT }}
+        run: |
+          set -e
+          PORT="${VM_PORT:-22}"
+          SSH_CMD="ssh -i ~/.ssh/id_deploy -p $PORT -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15"
+
+          $SSH_CMD "$VM_USER@$VM_HOST" "mkdir -p ~/magikube/data ~/magikube/dist"
+
+          rsync -az -e "$SSH_CMD" \
+            dist/magic-cube \
+            Dockerfile.runtime \
+            docker-compose.yml \
+            "$VM_USER@$VM_HOST:~/magikube/"
+
+          rsync -az --delete -e "$SSH_CMD" \
+            frontend/dist/ \
+            "$VM_USER@$VM_HOST:~/magikube/dist/"
+
+      - name: Rebuild and restart container on Orange Pi
+        env:
+          VM_HOST: ${{ secrets.VM_HOST }}
+          VM_USER: ${{ secrets.VM_USER }}
+          VM_PORT: ${{ secrets.VM_PORT }}
+        run: |
+          set -e
+          PORT="${VM_PORT:-22}"
+          ssh -i ~/.ssh/id_deploy -p "$PORT" -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 "$VM_USER@$VM_HOST" <<'EOF'
+            set -e
+            cd ~/magikube
+
+            if [ ! -f .env ]; then
+              echo "ERRO: ~/magikube/.env não encontrado."
+              exit 1
+            fi
+
+            docker compose -f docker-compose.yml up -d --build magic-cube
+
+            sleep 3
+            docker compose -f docker-compose.yml ps magic-cube
+            curl -fsS -o /dev/null http://127.0.0.1:8087/ && echo "Magic Cube atualizado e saudável na Orange Pi!"
+          EOF

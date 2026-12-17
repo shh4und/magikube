@@ -1,0 +1,19 @@
+# syntax=docker/dockerfile:1
+
+FROM alpine:3.21
+
+RUN apk add --no-cache ca-certificates tzdata
+
+WORKDIR /app
+COPY magic-cube /app/magic-cube
+COPY dist/ /app/dist/
+
+ENV LISTEN_ADDR=:8080 \
+    STATIC_DIR=/app/dist \
+    DB_PATH=/data/magic-cube.db \
+    GAME_TZ=America/Sao_Paulo
+
+VOLUME ["/data"]
+EXPOSE 8080
+
+ENTRYPOINT ["/app/magic-cube"]
