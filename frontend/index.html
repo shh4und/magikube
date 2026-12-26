@@ -168,6 +168,50 @@
           <span id="face-banner-count" class="face-banner-count mono"></span>
         </div>
 
+        <!-- Painel compacto de dicas / tutorial guiado (apenas no modo treino) -->
+        <aside id="hint-panel" class="hint-panel" data-visible="false" aria-live="polite">
+          <div class="hint-header">
+            <div class="hint-stage-wrap">
+              <span id="hint-stage-badge" class="hint-stage-badge mono">ETAPA 1/7</span>
+              <span id="hint-stage-name" class="hint-stage-name">Cruz Branca</span>
+            </div>
+            <div class="hint-header-actions">
+              <button
+                type="button"
+                id="btn-hint-focus"
+                class="hint-mini-btn"
+                title="Enquadrar face da etapa"
+                aria-label="Enquadrar face da etapa"
+              >
+                <i data-lucide="eye"></i>
+              </button>
+              <button
+                type="button"
+                id="btn-hint-close"
+                class="hint-mini-btn"
+                title="Ocultar dicas"
+                aria-label="Ocultar dicas"
+              >
+                <i data-lucide="x"></i>
+              </button>
+            </div>
+          </div>
+          <p id="hint-summary" class="hint-summary"></p>
+          <div class="hint-footer">
+            <div class="hint-move-info">
+              <span id="hint-next-move" class="hint-move-chip mono">R</span>
+              <div class="hint-move-meta">
+                <span id="hint-next-label" class="hint-move-label">Direita ↻</span>
+                <div id="hint-alg-strip" class="hint-alg-strip mono" aria-label="Sequência sugerida"></div>
+              </div>
+            </div>
+            <button type="button" id="btn-hint-step" class="hint-step-btn" title="Executar próximo movimento">
+              <i data-lucide="skip-forward"></i>
+              <span>Fazer</span>
+            </button>
+          </div>
+        </aside>
+
         <nav class="toolbar" aria-label="Controles do jogo">
           <button type="button" id="btn-pause" class="tool tool-pause" disabled aria-label="Pausar">
             <i data-lucide="pause"></i>
@@ -179,7 +223,21 @@
           </button>
           <button type="button" id="btn-scramble" class="tool tool-scramble hidden" aria-label="Novo embaralhamento">
             <i data-lucide="shuffle"></i>
-            <span>Embaralhar</span>
+            <span id="btn-scramble-label">Embaralhar</span>
+          </button>
+          <button
+            type="button"
+            id="btn-hint"
+            class="tool tool-hint hidden"
+            aria-pressed="false"
+            aria-label="Ativar ou ocultar dicas"
+          >
+            <i data-lucide="lightbulb"></i>
+            <span>Dica</span>
+          </button>
+          <button type="button" id="btn-lessons" class="tool tool-lessons hidden" aria-label="Abrir lições guiadas">
+            <i data-lucide="graduation-cap"></i>
+            <span>Aulas</span>
           </button>
           <button type="button" id="btn-camera" class="tool tool-camera" aria-label="Centralizar câmera">
             <i data-lucide="rotate-ccw"></i>
@@ -252,7 +310,7 @@
                 <strong>Desafio Diário:</strong> todos os jogadores recebem o mesmo embaralhamento do dia. Complete o mais rápido possível para liderar o ranking.
               </p>
               <p class="info-text">
-                <strong>Treino Livre:</strong> embaralhamentos aleatórios ilimitados no 3×3 ou 2×2 para praticar algoritmos sem pressão.
+                <strong>Treino Livre &amp; Aulas:</strong> pratique sem pressão no 3×3 ou 2×2 com <strong>dicas em tempo real</strong>, setas 3D no cubo e <strong>lições guiadas</strong> etapa por etapa.
               </p>
             </section>
 
@@ -263,6 +321,34 @@
               </p>
             </section>
           </div>
+        </div>
+      </section>
+
+      <!-- Sheet de Lições Guiadas (Modo Treino) -->
+      <section
+        id="lessons-overlay"
+        class="overlay overlay-sheet"
+        data-open="false"
+        role="dialog"
+        aria-modal="true"
+        aria-hidden="true"
+        aria-labelledby="lessons-sheet-title"
+      >
+        <div class="info-sheet lessons-sheet">
+          <div class="info-sheet-header">
+            <div>
+              <p class="sheet-kicker" id="lessons-kicker">Tutorial Guiado · 3×3</p>
+              <h3 class="sheet-title" id="lessons-sheet-title">Lições passo a passo</h3>
+            </div>
+            <button type="button" id="btn-lessons-close" class="icon-btn" aria-label="Fechar lições">
+              <i data-lucide="x"></i>
+            </button>
+          </div>
+          <div class="lessons-progress-bar">
+            <span id="lessons-progress-text" class="lessons-progress-text mono">0/7 concluídas</span>
+            <button type="button" id="btn-lessons-free" class="lessons-free-btn">Treino Livre</button>
+          </div>
+          <div id="lessons-list" class="lessons-list"></div>
         </div>
       </section>
 

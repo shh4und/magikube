@@ -2,7 +2,20 @@ import './styles.css';
 import { api, ApiError, type DailyView } from './api';
 import { initSound, onMuteChange, playSound, toggleMute } from './audio/sound';
 import { CubeEngine, type FaceCompletedEvent } from './cube/CubeEngine';
+import {
+  type ActiveHintState,
+  advanceHintState,
+  computeHint,
+  describeMovePt,
+  getNextHintMove,
+} from './cube/hints';
 import { InputController } from './cube/InputController';
+import {
+  type TutorialLesson,
+  getLessonsForMode,
+  loadCompletedLessons,
+  markLessonCompleted,
+} from './cube/lessons';
 import { type CubeMode, type CubeSize, generateLocalScramble, inverseMove } from './cube/notation';
 import { haptic, initTelegram, setClosingConfirmation } from './telegram';
 import { $, formatCountdown, formatDate, formatTime } from './ui/format';
@@ -16,7 +29,7 @@ type Screen = 'home' | 'game';
 
 const MODE_DESCRIPTIONS: Record<PlayMode, string> = {
   daily: 'Mesmo embaralhamento para todos hoje · dispute o melhor tempo e some pontos no ranking geral.',
-  training: 'Embaralhamentos aleatórios ilimitados para praticar velocidade e algoritmos no seu ritmo.',
+  training: 'Treine no seu ritmo com dicas passo a passo, setas 3D no cubo e lições guiadas.',
 };
 
 function modeToSize(mode: CubeMode): CubeSize {
@@ -40,6 +53,26 @@ class App {
   private pauseBtn = $<HTMLButtonElement>('btn-pause');
   private undoBtn = $<HTMLButtonElement>('btn-undo');
   private scrambleBtn = $<HTMLButtonElement>('btn-scramble');
+  private scrambleLabelEl = $('btn-scramble-label');
+  private hintBtn = $<HTMLButtonElement>('btn-hint');
+  private lessonsBtn = $<HTMLButtonElement>('btn-lessons');
+  private boardBtn = $<HTMLButtonElement>('btn-board');
+
+  // Hint panel elements
+  private hintPanel = $('hint-panel');
+  private hintStageBadge = $('hint-stage-badge');
+  private hintStageName = $('hint-stage-name');
+  private hintSummary = $('hint-summary');
+  private hintNextMove = $('hint-next-move');
+  private hintNextLabel = $('hint-next-label');
+  private hintAlgStrip = $('hint-alg-strip');
+  private hintStepBtn = $<HTMLButtonElement>('btn-hint-step');
+
+  // Lessons sheet elements
+  private lessonsOverlay = $('lessons-overlay');
+  private lessonsKicker = $('lessons-kicker');
+  private lessonsProgressText = $('lessons-progress-text');
+  private lessonsListEl = $('lessons-list');
 
   // Home screen elements
   private homeModeDesc = $('home-mode-desc');
@@ -85,8 +118,12 @@ class App {
   private sessionGen = 0;
   private guardPushed = false;
 
-  // Estado do modo treino
+  // Estado do modo treino, dicas e lições guiadas
   private trainingStartedAt = 0;
+  private hintsEnabled = false;
+  private activeHint: ActiveHintState | null = null;
+  private activeLesson: TutorialLesson | null = null;
+  private completedLessons = loadCompletedLessons();
 
   constructor() {
     const canvas = $<HTMLCanvasElement>('scene');
@@ -160,14 +197,45 @@ class App {
     this.undoBtn.addEventListener('click', () => this.undo());
     this.scrambleBtn.addEventListener('click', () => {
       playSound('cubeScramble', { cubeSize: modeToSize(this.cubeMode) });
-      this.startTraining(false);
+      if (this.activeLesson) {
+        this.startLesson(this.activeLesson, false);
+      } else {
+        this.startTraining(false);
+      }
+    });
+    this.hintBtn.addEventListener('click', () => this.toggleHints());
+    this.lessonsBtn.addEventListener('click', () => {
+      playSound('uiClick');
+      this.openLessonsSheet();
+    });
+    $('btn-hint-focus').addEventListener('click', () => this.focusHintCamera());
+    $('btn-hint-close').addEventListener('click', () => {
+      playSound('uiBack');
+      this.setHintsVisible(false);
+    });
+    this.hintStepBtn.addEventListener('click', () => this.executeHintStep());
+
+    $('btn-lessons-close').addEventListener('click', () => {
+      playSound('uiBack');
+      this.closeLessonsSheet();
+    });
+    $('btn-lessons-free').addEventListener('click', () => {
+      playSound('uiClick');
+      this.closeLessonsSheet();
+      this.startTraining(true);
+    });
+    this.lessonsOverlay.addEventListener('click', (e) => {
+      if (e.target === this.lessonsOverlay) {
+        playSound('uiBack');
+        this.closeLessonsSheet();
+      }
     });
     $('btn-camera').addEventListener('click', () => {
       playSound('cubeCamera');
       haptic('select');
       this.engine.resetCamera();
     });
-    $('btn-board').addEventListener('click', () => {
+    this.boardBtn.addEventListener('click', () => {
       playSound('uiClick');
       this.board.open(undefined, this.cubeMode);
     });
@@ -184,7 +252,10 @@ class App {
 
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
-        if (this.infoOverlay.dataset.open === 'true') {
+        if (this.lessonsOverlay.dataset.open === 'true') {
+          playSound('uiBack');
+          this.closeLessonsSheet();
+        } else if (this.infoOverlay.dataset.open === 'true') {
           playSound('uiBack');
           this.closeInfoSheet();
         } else if (this.board.isOpen) {
@@ -239,6 +310,8 @@ class App {
     this.stopTimer();
     this.hideOverlay();
     this.hideFaceBanner();
+    this.closeLessonsSheet();
+    this.clearHintSession();
     setClosingConfirmation(false);
 
     this.screen = 'home';
@@ -324,7 +397,15 @@ class App {
     size3Btn.setAttribute('aria-pressed', this.cubeMode === '3x3' ? 'true' : 'false');
     size2Btn.classList.toggle('active', this.cubeMode === '2x2');
     size2Btn.setAttribute('aria-pressed', this.cubeMode === '2x2' ? 'true' : 'false');
-    this.scrambleBtn.classList.toggle('hidden', this.playMode !== 'training');
+    const isTraining = this.playMode === 'training';
+    this.scrambleBtn.classList.toggle('hidden', !isTraining);
+    this.hintBtn.classList.toggle('hidden', !isTraining);
+    this.lessonsBtn.classList.toggle('hidden', !isTraining);
+    this.pauseBtn.classList.toggle('hidden', isTraining);
+    this.boardBtn.classList.toggle('hidden', isTraining);
+    this.scrambleLabelEl.textContent = this.activeLesson ? 'Reiniciar' : 'Embaralhar';
+    this.lessonsBtn.classList.toggle('active', Boolean(isTraining && this.activeLesson));
+    this.syncHintButtonState();
 
     this.updateHomePlayButton();
   }
@@ -436,7 +517,11 @@ class App {
     this.stopTimer();
     this.hideOverlay();
     this.hideFaceBanner();
+    this.closeLessonsSheet();
     setClosingConfirmation(false);
+
+    this.activeLesson = null;
+    this.activeHint = null;
 
     const size = modeToSize(this.cubeMode);
     const scramble = generateLocalScramble(size);
@@ -461,7 +546,262 @@ class App {
     this.dayLabelEl.textContent = `Treino ${this.cubeMode}`;
     this.statusEl.textContent = 'Gire para iniciar';
     this.timerEl.textContent = formatTime(0);
+    this.syncModeUI();
     this.updateHud();
+
+    if (this.hintsEnabled) {
+      this.recomputeHint();
+    } else {
+      this.renderHintPanel();
+    }
+  }
+
+  // ---------- Dicas em Tempo Real & Tutorial Guiado ----------
+
+  private isHintPanelActive(): boolean {
+    return this.screen === 'game' && this.playMode === 'training' && this.hintsEnabled && !this.solved;
+  }
+
+  private clearHintSession(): void {
+    this.activeLesson = null;
+    this.activeHint = null;
+    this.hintPanel.dataset.visible = 'false';
+    this.engine.clearHintVisuals();
+    this.engine.setGameViewShift(0);
+    this.syncHintButtonState();
+  }
+
+  private syncHintButtonState(): void {
+    const active = this.playMode === 'training' && this.hintsEnabled;
+    this.hintBtn.classList.toggle('active', active);
+    this.hintBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+
+  private toggleHints(): void {
+    if (this.playMode !== 'training') return;
+    playSound('uiToggle');
+    haptic('select');
+    this.setHintsVisible(!this.hintsEnabled);
+  }
+
+  private setHintsVisible(visible: boolean): void {
+    this.hintsEnabled = visible;
+    this.syncHintButtonState();
+    if (visible && !this.solved) {
+      this.recomputeHint();
+    } else {
+      this.activeHint = null;
+      this.renderHintPanel();
+    }
+  }
+
+  private recomputeHint(): void {
+    if (!this.isHintPanelActive()) {
+      this.renderHintPanel();
+      return;
+    }
+    const sim = this.engine.getSimCube();
+    this.activeHint = {
+      plan: computeHint(sim),
+      stepIndex: 0,
+      halfDoubleRemaining: null,
+    };
+    this.renderHintPanel();
+  }
+
+  private renderHintPanel(): void {
+    if (!this.isHintPanelActive() || !this.activeHint || this.activeHint.plan.solved) {
+      this.hintPanel.dataset.visible = 'false';
+      this.engine.clearHintVisuals();
+      this.engine.setGameViewShift(0);
+      return;
+    }
+
+    const { plan, stepIndex, halfDoubleRemaining } = this.activeHint;
+    const nextMove = getNextHintMove(this.activeHint);
+
+    this.hintPanel.dataset.lesson = this.activeLesson ? 'true' : 'false';
+    if (this.activeLesson) {
+      const total = getLessonsForMode(this.cubeMode).length;
+      this.hintStageBadge.textContent = `LIÇÃO ${this.activeLesson.number}/${total}`;
+      this.hintStageName.textContent = this.activeLesson.title;
+      this.hintSummary.textContent =
+        this.moves.length === 0 ? this.activeLesson.tipText : plan.summary;
+    } else {
+      this.hintStageBadge.textContent = `ETAPA ${plan.stageIndex}/${plan.totalStages}`;
+      this.hintStageName.textContent = plan.algorithmName ? `${plan.stageName} · ${plan.algorithmName}` : plan.stageName;
+      this.hintSummary.textContent = plan.summary;
+    }
+
+    if (nextMove) {
+      this.hintNextMove.textContent = nextMove;
+      this.hintNextMove.classList.toggle('is-double', nextMove.endsWith('2'));
+      this.hintNextLabel.textContent = halfDoubleRemaining
+        ? `${describeMovePt(nextMove)} (2º giro)`
+        : describeMovePt(nextMove);
+      this.hintStepBtn.disabled = !this.input.enabled || this.solved || this.paused;
+    }
+
+    this.hintAlgStrip.innerHTML = plan.moves
+      .map((m, idx) => {
+        const cls = idx < stepIndex ? 'done' : idx === stepIndex ? 'current' : '';
+        return `<span class="hint-alg-token ${cls}">${m}</span>`;
+      })
+      .join('');
+
+    this.hintPanel.dataset.visible = 'true';
+    this.engine.setHighlightedCubies(plan.highlightHomeKeys);
+    this.engine.setHintMove(nextMove);
+    this.engine.setGameViewShift(46);
+  }
+
+  private executeHintStep(): void {
+    if (!this.input.enabled || this.solved || this.paused || this.playMode !== 'training') return;
+    if (this.engine.busy) return;
+    const next = getNextHintMove(this.activeHint);
+    if (!next) return;
+    this.applyPlayerMove(next);
+  }
+
+  private focusHintCamera(): void {
+    playSound('cubeCamera');
+    haptic('select');
+    const face = this.activeHint?.plan.focusFace ?? this.activeLesson?.focusFace ?? 'U';
+    this.engine.focusFace(face);
+  }
+
+  private openLessonsSheet(): void {
+    this.renderLessonsList();
+    this.lessonsOverlay.dataset.open = 'true';
+    this.lessonsOverlay.setAttribute('aria-hidden', 'false');
+  }
+
+  private closeLessonsSheet(): void {
+    this.lessonsOverlay.dataset.open = 'false';
+    this.lessonsOverlay.setAttribute('aria-hidden', 'true');
+  }
+
+  private renderLessonsList(): void {
+    const lessons = getLessonsForMode(this.cubeMode);
+    const doneCount = lessons.filter((l) => this.completedLessons.has(l.id)).length;
+    this.lessonsKicker.textContent = `Tutorial Guiado · ${this.cubeMode}`;
+    this.lessonsProgressText.textContent = `${doneCount}/${lessons.length} concluídas`;
+
+    this.lessonsListEl.innerHTML = lessons
+      .map((lesson) => {
+        const isDone = this.completedLessons.has(lesson.id);
+        const isActive = this.activeLesson?.id === lesson.id;
+        const badge = isDone ? '<i data-lucide="check"></i>' : String(lesson.number);
+        return `<button type="button" class="lesson-item ${isDone ? 'completed' : ''} ${isActive ? 'active' : ''}" data-lesson-id="${lesson.id}">
+          <span class="lesson-num mono">${badge}</span>
+          <span class="lesson-copy">
+            <span class="lesson-title">${lesson.title}</span>
+            <span class="lesson-sub">${lesson.subtitle}</span>
+          </span>
+          <span class="lesson-arrow"><i data-lucide="chevron-right"></i></span>
+        </button>`;
+      })
+      .join('');
+
+    this.lessonsListEl.querySelectorAll<HTMLButtonElement>('.lesson-item').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.lessonId;
+        const lesson = lessons.find((l) => l.id === id);
+        if (!lesson) return;
+        playSound('uiClick');
+        haptic('select');
+        this.closeLessonsSheet();
+        this.startLesson(lesson, true);
+      });
+    });
+
+    refreshIcons();
+  }
+
+  private startLesson(lesson: TutorialLesson, playScrambleSound = true): void {
+    this.sessionGen++;
+    window.clearTimeout(this.victoryTimer);
+    this.stopTimer();
+    this.hideOverlay();
+    this.hideFaceBanner();
+    setClosingConfirmation(false);
+
+    this.activeLesson = lesson;
+    this.hintsEnabled = true;
+    this.activeHint = null;
+    this.moves = [];
+    this.undoStack = [];
+    this.undoCount = 0;
+    this.pendingUndoSounds = 0;
+    this.solved = false;
+    this.paused = false;
+    this.dirty = false;
+    this.trainingStartedAt = 0;
+    this.elapsedMs = 0;
+
+    const size = modeToSize(this.cubeMode);
+    this.engine.reset();
+    this.engine.applyInstant(lesson.setupMoves);
+    this.engine.pulsePop(0.88);
+    this.engine.focusFace(lesson.focusFace);
+    if (playScrambleSound) {
+      playSound('cubeScramble', { cubeSize: size });
+    }
+    this.input.enabled = true;
+
+    const total = getLessonsForMode(this.cubeMode).length;
+    this.dayLabelEl.textContent = `Lição ${lesson.number}/${total}`;
+    this.statusEl.textContent = lesson.title;
+    this.timerEl.textContent = formatTime(0);
+    this.syncModeUI();
+    this.updateHud();
+    this.recomputeHint();
+  }
+
+  private finishLesson(lesson: TutorialLesson): void {
+    const gen = this.sessionGen;
+    this.solved = true;
+    this.input.enabled = false;
+    this.stopTimer();
+    this.hideFaceBanner();
+    this.hintPanel.dataset.visible = 'false';
+    this.engine.clearHintVisuals();
+    this.engine.setGameViewShift(0);
+    this.completedLessons = markLessonCompleted(lesson.id);
+
+    const totalMs =
+      this.elapsedMs + (this.trainingStartedAt > 0 ? Math.round(performance.now() - this.trainingStartedAt) : 0);
+    this.timerEl.textContent = formatTime(totalMs);
+    this.statusEl.textContent = 'Lição concluída!';
+    this.updateHud();
+    playSound('cubeSolved');
+    haptic('success');
+    this.engine.triggerSolvedCelebration();
+
+    const modeLessons = getLessonsForMode(this.cubeMode);
+    const nextLesson = modeLessons.find((l) => l.number === lesson.number + 1);
+
+    this.victoryTimer = window.setTimeout(() => {
+      if (gen !== this.sessionGen || this.screen !== 'game') return;
+      this.showOverlay(
+        `Lição ${lesson.number} concluída!`,
+        nextLesson
+          ? `${lesson.goalText} Pronto para avançar para "${nextLesson.title}"?`
+          : `Você completou todas as lições do ${this.cubeMode}! Agora experimente o Treino Livre ou o Desafio Diário.`,
+        [
+          { label: 'Movimentos', value: String(this.moves.length) },
+          {
+            label: 'Progresso',
+            value: `${modeLessons.filter((l) => this.completedLessons.has(l.id)).length}/${modeLessons.length}`,
+          },
+        ],
+        nextLesson ? `Próxima: ${nextLesson.title}` : 'Ir para Treino Livre',
+        () => (nextLesson ? this.startLesson(nextLesson, true) : this.startTraining(true)),
+        'Repetir lição',
+        () => this.startLesson(lesson, true),
+        true,
+      );
+    }, VICTORY_OVERLAY_DELAY_MS);
   }
 
   // ---------- Modo Diário ----------
@@ -472,6 +812,8 @@ class App {
     window.clearTimeout(this.victoryTimer);
     this.stopTimer();
     this.hideFaceBanner();
+    this.closeLessonsSheet();
+    this.clearHintSession();
     this.input.enabled = false;
     this.dayLabelEl.textContent = `Desafio ${targetMode}`;
     this.statusEl.textContent = 'Carregando…';
@@ -774,7 +1116,9 @@ class App {
     if (!this.input.enabled || this.solved || this.submitting) return;
     if (this.playMode === 'training' && this.trainingStartedAt === 0) {
       this.trainingStartedAt = performance.now();
-      this.statusEl.textContent = 'Resolvendo…';
+      if (!this.activeLesson) {
+        this.statusEl.textContent = 'Resolvendo…';
+      }
       this.startTrainingTimer();
     }
     this.moves.push(move);
@@ -784,6 +1128,16 @@ class App {
     haptic('move');
     this.updateHud();
     this.bumpMovesCounter();
+
+    if (this.isHintPanelActive()) {
+      const sim = this.engine.getSimCube();
+      if (this.activeLesson?.isCompleted(sim)) {
+        this.engine.clearHintVisuals();
+      } else {
+        this.activeHint = advanceHintState(this.activeHint, move, sim);
+        this.renderHintPanel();
+      }
+    }
   }
 
   private undo(): void {
@@ -798,10 +1152,22 @@ class App {
     haptic('move');
     this.updateHud();
     this.bumpMovesCounter();
+
+    if (this.isHintPanelActive()) {
+      this.recomputeHint();
+    }
   }
 
   private onCubeIdle(): void {
     if (this.screen !== 'game' || !this.input.enabled || this.solved || this.submitting) return;
+
+    if (this.playMode === 'training' && this.activeLesson) {
+      if (this.activeLesson.isCompleted(this.engine.getSimCube())) {
+        this.finishLesson(this.activeLesson);
+      }
+      return;
+    }
+
     if (!this.engine.isSolved()) return;
 
     if (this.playMode === 'training') {
@@ -817,6 +1183,9 @@ class App {
     this.input.enabled = false;
     this.stopTimer();
     this.hideFaceBanner();
+    this.hintPanel.dataset.visible = 'false';
+    this.engine.clearHintVisuals();
+    this.engine.setGameViewShift(0);
     const totalMs =
       this.elapsedMs + (this.trainingStartedAt > 0 ? Math.round(performance.now() - this.trainingStartedAt) : 0);
     this.timerEl.textContent = formatTime(totalMs);

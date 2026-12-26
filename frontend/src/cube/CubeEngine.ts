@@ -30,6 +30,7 @@ import {
 } from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { type Axis, type CubeSize, parseMove } from './notation';
+import { type FaceDir, SimCube, formatHomeKey } from './simCube';
 
 export type ColorKey = 'U' | 'D' | 'F' | 'B' | 'R' | 'L';
 
@@ -73,6 +74,7 @@ interface StickerRef {
   mesh: Mesh;
   mat: MeshPhysicalMaterial;
   cubieObj: Group;
+  homeKey: string;
   colorKey: ColorKey;
   localNormal: Vector3;
 }
@@ -276,6 +278,7 @@ export class CubeEngine {
   private targetRadiusScale = 1;
   private viewOffsetY = 0;
   private targetViewOffsetY = 0;
+  private gameViewShiftY = 0;
 
   // Animação de entrada / celebração / modo vitrine (Home)
   private showcaseMode = false;
@@ -283,6 +286,7 @@ export class CubeEngine {
   private scaleVel = 0;
   private scaleBounce = 0;
   private _size: CubeSize = 3;
+  private simState: SimCube;
 
   // Rastreamento de faces completas e efeitos visuais 3D
   private completedFaceKeys = new Set<string>();
@@ -293,6 +297,14 @@ export class CubeEngine {
   private sparkleTexture: CanvasTexture;
   private haloGeo = new PlaneGeometry(1, 1);
 
+  // Guias visuais 3D (modo treino: destaque de peças + seta direcional da camada)
+  private highlightedHomeKeys = new Set<string>();
+  private hintArrowRoot: Group | null = null;
+  private hintArrowMat: MeshBasicMaterial | null = null;
+  private hintArrowAxis: Axis = 'y';
+  private hintArrowDirSign: 1 | -1 = 1;
+  private currentHintMove: string | null = null;
+
   /** chamado quando cada movimento animado começa */
   onTurnStart?: (move: string) => void;
   /** chamado quando uma nova face é completada após um movimento */
@@ -302,6 +314,7 @@ export class CubeEngine {
 
   constructor(private canvas: HTMLCanvasElement, initialSize: CubeSize = 3) {
     this._size = initialSize;
+    this.simState = new SimCube(initialSize);
     this.renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.toneMapping = ACESFilmicToneMapping;
@@ -324,10 +337,24 @@ export class CubeEngine {
   setSize(size: CubeSize): void {
     if (this._size === size) return;
     this._size = size;
+    this.simState = new SimCube(size);
+    this.clearHintVisuals();
     this.clearCubies();
     this.build();
     this.resize();
     this.pulsePop(0.84);
+  }
+
+  /** Retorna um clone do estado lógico atual (incluindo movimentos ainda na fila). */
+  getSimCube(): SimCube {
+    return this.simState.clone();
+  }
+
+  /** Desloca suavemente o cubo para cima durante a partida (ex.: quando o card de dicas está aberto). */
+  setGameViewShift(shiftUpPx: number): void {
+    this.gameViewShiftY = shiftUpPx;
+    this.updateShowcaseTargets();
+    this.invalidate();
   }
 
   /**
@@ -362,8 +389,8 @@ export class CubeEngine {
     const w = this.canvas.clientWidth || window.innerWidth;
     const h = this.canvas.clientHeight || window.innerHeight;
     if (!this.showcaseMode) {
-      this.targetViewOffsetY = 0;
-      this.targetRadiusScale = 1;
+      this.targetViewOffsetY = this.gameViewShiftY;
+      this.targetRadiusScale = this.gameViewShiftY > 0 ? 1.08 : 1;
       return;
     }
 
@@ -462,6 +489,7 @@ export class CubeEngine {
         for (const z of coords) {
           if (this._size === 3 && x === 0 && y === 0 && z === 0) continue;
           const obj = new Group();
+          const homeKey = formatHomeKey(x, y, z);
           obj.add(new Mesh(body, bodyMat));
           const add = (
             face: ColorKey,
@@ -487,6 +515,7 @@ export class CubeEngine {
               mesh: m,
               mat,
               cubieObj: obj,
+              homeKey,
               colorKey: face,
               localNormal: new Vector3(...normal),
             });
@@ -512,6 +541,7 @@ export class CubeEngine {
     this.queue = [];
     if (this.anim) this.finishAnimation(false);
     this.clearEffects();
+    this.simState = new SimCube(this._size);
     for (const c of this.cubies) {
       c.obj.position.copy(c.home);
       c.obj.quaternion.identity();
@@ -566,6 +596,25 @@ export class CubeEngine {
     this.invalidate();
   }
 
+  /** Orienta suavemente a câmera para enquadrar uma face específica (útil nas dicas e lições). */
+  focusFace(face: FaceDir): void {
+    this.isOrbiting = false;
+    this.velTheta = 0;
+    this.velPhi = 0;
+    const targets: Record<FaceDir, { theta: number; phi: number }> = {
+      U: { theta: DEFAULT_THETA, phi: 0.92 },
+      D: { theta: DEFAULT_THETA, phi: Math.PI - 0.92 },
+      F: { theta: 0.34, phi: 1.24 },
+      R: { theta: Math.PI / 2 - 0.32, phi: 1.24 },
+      B: { theta: Math.PI + 0.34, phi: 1.24 },
+      L: { theta: -Math.PI / 2 + 0.32, phi: 1.24 },
+    };
+    const t = targets[face];
+    this.targetTheta = this.theta + normalizeAngleDelta(this.theta, t.theta);
+    this.targetPhi = t.phi;
+    this.invalidate();
+  }
+
   private updateCamera(): void {
     const radius = this.baseRadius * this.radiusScale;
     const { theta, phi } = this;
@@ -601,7 +650,8 @@ export class CubeEngine {
     const rect = this.canvas.getBoundingClientRect();
     const ndc = new Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
     this.raycaster.setFromCamera(ndc, this.camera);
-    const hit = this.raycaster.intersectObjects(this.cubeRoot.children, true)[0];
+    const cubieRoots = this.cubies.map((c) => c.obj);
+    const hit = this.raycaster.intersectObjects(cubieRoots, true)[0];
     if (!hit) return null;
     let obj: Object3D | null = hit.object;
     while (obj && !obj.userData.cubie) obj = obj.parent;
@@ -643,6 +693,7 @@ export class CubeEngine {
 
   /** Enfileira um movimento animado. */
   enqueue(move: string): void {
+    this.simState.applyMove(move);
     this.queue.push(move);
     if (!this.anim) this.startNext();
   }
@@ -650,6 +701,7 @@ export class CubeEngine {
   /** Aplica movimentos instantaneamente (embaralhamento / retomada). */
   applyInstant(moves: string[]): void {
     for (const m of moves) {
+      this.simState.applyMove(m);
       const spec = parseMove(m);
       if (this._size === 2 && (spec.layers.length > 1 || spec.layers[0] === 0)) continue;
       const pivot = this.makePivot(
@@ -800,9 +852,175 @@ export class CubeEngine {
   }
 
   private applyBaseStickerEmissive(): void {
+    const hasHighlights = this.highlightedHomeKeys.size > 0;
     for (const st of this.stickers) {
-      const target = this.completedStickers.has(st) ? COMPLETED_EMISSIVE : BASE_EMISSIVE;
-      st.mat.emissiveIntensity = target;
+      if (hasHighlights) {
+        if (this.highlightedHomeKeys.has(st.homeKey)) {
+          st.mat.emissiveIntensity = 0.52;
+        } else {
+          st.mat.emissiveIntensity = this.completedStickers.has(st) ? COMPLETED_EMISSIVE * 0.72 : BASE_EMISSIVE * 0.5;
+        }
+      } else {
+        st.mat.emissiveIntensity = this.completedStickers.has(st) ? COMPLETED_EMISSIVE : BASE_EMISSIVE;
+      }
+    }
+  }
+
+  // ---------- Guias Visuais 3D (Dicas & Tutorial) ----------
+
+  /** Destaca um conjunto de peças (por homeKey) com pulso luminoso suave. */
+  setHighlightedCubies(homeKeys: Iterable<string> | null): void {
+    this.highlightedHomeKeys.clear();
+    if (homeKeys) {
+      for (const k of homeKeys) this.highlightedHomeKeys.add(k);
+    }
+    this.applyBaseStickerEmissive();
+    this.invalidate();
+  }
+
+  /** Exibe ou remove a seta curva neon 3D indicando qual camada girar e em que direção. */
+  setHintMove(move: string | null): void {
+    if (move === this.currentHintMove) return;
+    this.currentHintMove = move;
+    this.disposeHintArrow();
+    if (!move) {
+      this.invalidate();
+      return;
+    }
+
+    const spec = parseMove(move);
+    if (this._size === 2 && (spec.layers.length > 1 || spec.layers[0] === 0)) {
+      this.invalidate();
+      return;
+    }
+
+    const dirSign: 1 | -1 = spec.quarters >= 0 ? 1 : -1;
+    const isDouble = Math.abs(spec.quarters) === 2;
+    const layerCoord = this.layerCoord(spec.layers[0]);
+    const radius = this._size === 2 ? 1.54 : 2.18;
+    const bandHalfWidth = this._size === 2 ? 0.11 : 0.14;
+
+    const root = new Group();
+    const mat = new MeshBasicMaterial({
+      color: new Color(isDouble ? 0xffd600 : 0x00f0ff),
+      transparent: true,
+      opacity: 0.9,
+      blending: AdditiveBlending,
+      depthWrite: false,
+      side: DoubleSide,
+    });
+
+    // Base ortonormal (u, v, n) onde ângulo crescente gira no sentido positivo em torno de +axis
+    const n = new Vector3();
+    const u = new Vector3();
+    const v = new Vector3();
+    if (spec.axis === 'x') {
+      n.set(1, 0, 0);
+      u.set(0, 1, 0);
+      v.set(0, 0, 1);
+    } else if (spec.axis === 'y') {
+      n.set(0, 1, 0);
+      u.set(0, 0, 1);
+      v.set(1, 0, 0);
+    } else {
+      n.set(0, 0, 1);
+      u.set(1, 0, 0);
+      v.set(0, 1, 0);
+    }
+
+    // Cria duas setas curvas simétricas no perímetro da camada (visíveis de qualquer ângulo da câmera)
+    const arcSpan = isDouble ? 1.05 : 0.82;
+    const headSpan = 0.25;
+    const shaftSpan = arcSpan - headSpan;
+    const segments = 16;
+
+    const ptOnCyl = (angle: number, axialOffset: number, rad = radius): Vector3 =>
+      new Vector3()
+        .addScaledVector(n, layerCoord + axialOffset)
+        .addScaledVector(u, Math.cos(angle) * rad)
+        .addScaledVector(v, Math.sin(angle) * rad);
+
+    for (const baseAngle of [0.32, 0.32 + Math.PI]) {
+      const positions: number[] = [];
+      const startAngle = baseAngle - (arcSpan * 0.5) * dirSign;
+
+      // Haste curva (faixa cilíndrica)
+      for (let i = 0; i < segments; i++) {
+        const a0 = startAngle + (shaftSpan * (i / segments)) * dirSign;
+        const a1 = startAngle + (shaftSpan * ((i + 1) / segments)) * dirSign;
+        const p00 = ptOnCyl(a0, -bandHalfWidth);
+        const p01 = ptOnCyl(a0, bandHalfWidth);
+        const p10 = ptOnCyl(a1, -bandHalfWidth);
+        const p11 = ptOnCyl(a1, bandHalfWidth);
+
+        positions.push(
+          p00.x, p00.y, p00.z,
+          p10.x, p10.y, p10.z,
+          p11.x, p11.y, p11.z,
+          p00.x, p00.y, p00.z,
+          p11.x, p11.y, p11.z,
+          p01.x, p01.y, p01.z,
+        );
+      }
+
+      // Ponta(s) triangular(es) na direção do giro
+      const addHead = (tipBaseAngle: number) => {
+        const tipAngle = tipBaseAngle + headSpan * dirSign;
+        const headHalf = bandHalfWidth * 2.25;
+        const b0 = ptOnCyl(tipBaseAngle, -headHalf, radius + 0.015);
+        const b1 = ptOnCyl(tipBaseAngle, headHalf, radius + 0.015);
+        const tip = ptOnCyl(tipAngle, 0, radius + 0.02);
+        positions.push(
+          b0.x, b0.y, b0.z,
+          b1.x, b1.y, b1.z,
+          tip.x, tip.y, tip.z,
+        );
+      };
+
+      const headStart = startAngle + shaftSpan * dirSign;
+      addHead(headStart);
+      if (isDouble) {
+        addHead(headStart + 0.2 * dirSign);
+      }
+
+      const geom = new BufferGeometry();
+      geom.setAttribute('position', new BufferAttribute(new Float32Array(positions), 3));
+      const mesh = new Mesh(geom, mat);
+      mesh.raycast = () => {};
+      root.add(mesh);
+    }
+
+    this.cubeRoot.add(root);
+    this.hintArrowRoot = root;
+    this.hintArrowMat = mat;
+    this.hintArrowAxis = spec.axis;
+    this.hintArrowDirSign = dirSign;
+    this.invalidate();
+  }
+
+  /** Remove todas as marcações de dica/tutorial (setas e destaques). */
+  clearHintVisuals(): void {
+    this.currentHintMove = null;
+    this.disposeHintArrow();
+    if (this.highlightedHomeKeys.size > 0) {
+      this.highlightedHomeKeys.clear();
+      this.applyBaseStickerEmissive();
+    }
+    this.invalidate();
+  }
+
+  private disposeHintArrow(): void {
+    if (!this.hintArrowRoot) return;
+    this.cubeRoot.remove(this.hintArrowRoot);
+    for (const child of this.hintArrowRoot.children) {
+      if (child instanceof Mesh) {
+        child.geometry.dispose();
+      }
+    }
+    this.hintArrowRoot = null;
+    if (this.hintArrowMat) {
+      this.hintArrowMat.dispose();
+      this.hintArrowMat = null;
     }
   }
 
@@ -1248,6 +1466,34 @@ export class CubeEngine {
       }
       this.sparkleBursts = stillActive;
       if (this.sparkleBursts.length > 0) keepGoing = true;
+    }
+
+    // 8. Animação sutil das guias visuais 3D (seta direcional + pulso nas peças destacadas)
+    if (this.hintArrowRoot && this.hintArrowMat) {
+      if (this.anim) {
+        this.hintArrowRoot.visible = false;
+      } else {
+        this.hintArrowRoot.visible = true;
+        const wave = Math.sin(now * 0.0052);
+        const angle = wave * 0.11 * this.hintArrowDirSign;
+        this.hintArrowRoot.rotation.set(
+          this.hintArrowAxis === 'x' ? angle : 0,
+          this.hintArrowAxis === 'y' ? angle : 0,
+          this.hintArrowAxis === 'z' ? angle : 0,
+        );
+        this.hintArrowMat.opacity = 0.72 + (wave * 0.5 + 0.5) * 0.26;
+      }
+      keepGoing = true;
+    }
+
+    if (this.highlightedHomeKeys.size > 0 && this.faceFlashes.length === 0) {
+      const pulse = 0.42 + (Math.sin(now * 0.0055) * 0.5 + 0.5) * 0.36;
+      for (const st of this.stickers) {
+        if (this.highlightedHomeKeys.has(st.homeKey)) {
+          st.mat.emissiveIntensity = pulse;
+        }
+      }
+      keepGoing = true;
     }
 
     this.renderer.render(this.scene, this.camera);
