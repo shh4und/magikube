@@ -98,8 +98,10 @@ export class InputController {
   };
 
   private up = (e: PointerEvent): void => {
+    const wasOrbit = this.mode === 'orbit';
     this.pointers.delete(e.pointerId);
     if (this.pointers.size === 0) {
+      if (wasOrbit) this.engine.endOrbit();
       this.mode = null;
       this.consumed = false;
     }

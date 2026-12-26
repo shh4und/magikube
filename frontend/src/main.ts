@@ -1,6 +1,7 @@
 import './styles.css';
 import { api, ApiError, type DailyView } from './api';
-import { CubeEngine } from './cube/CubeEngine';
+import { initSound, onMuteChange, playSound, toggleMute } from './audio/sound';
+import { CubeEngine, type FaceCompletedEvent } from './cube/CubeEngine';
 import { InputController } from './cube/InputController';
 import { type CubeMode, type CubeSize, generateLocalScramble, inverseMove } from './cube/notation';
 import { haptic, initTelegram, setClosingConfirmation } from './telegram';
@@ -9,10 +10,21 @@ import { refreshIcons } from './ui/icons';
 import { LeaderboardView } from './ui/leaderboard';
 
 const SYNC_INTERVAL_MS = 5000;
+const VICTORY_OVERLAY_DELAY_MS = 680;
 type PlayMode = 'daily' | 'training';
+type Screen = 'home' | 'game';
+
+const MODE_DESCRIPTIONS: Record<PlayMode, string> = {
+  daily: 'Mesmo embaralhamento para todos hoje · dispute o melhor tempo e some pontos no ranking geral.',
+  training: 'Embaralhamentos aleatórios ilimitados para praticar velocidade e algoritmos no seu ritmo.',
+};
 
 function modeToSize(mode: CubeMode): CubeSize {
   return mode === '2x2' ? 2 : 3;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
 class App {
@@ -20,6 +32,7 @@ class App {
   private input: InputController;
   private board = new LeaderboardView();
 
+  private appEl = $('app');
   private timerEl = $('timer');
   private dayLabelEl = $('day-label');
   private statusEl = $('status-line');
@@ -27,21 +40,37 @@ class App {
   private pauseBtn = $<HTMLButtonElement>('btn-pause');
   private undoBtn = $<HTMLButtonElement>('btn-undo');
   private scrambleBtn = $<HTMLButtonElement>('btn-scramble');
+
+  // Home screen elements
+  private homeModeDesc = $('home-mode-desc');
+  private homeDailyPill = $('home-daily-pill');
+  private homeDailyText = $('home-daily-text');
+  private homePlayLabel = $('btn-home-play-label');
+
+  // Overlays & banners
   private overlay = $('overlay');
   private overlayTitle = $('overlay-title');
   private overlayText = $('overlay-text');
   private overlayStats = $('overlay-stats');
   private overlayAction = $<HTMLButtonElement>('overlay-action');
   private overlaySecondary = $<HTMLButtonElement>('overlay-secondary');
+  private overlayMenu = $<HTMLButtonElement>('overlay-menu');
+  private infoOverlay = $('info-overlay');
+  private faceBanner = $('face-banner');
+  private faceBannerText = $('face-banner-text');
+  private faceBannerCount = $('face-banner-count');
   private toastEl = $('toast');
 
+  private screen: Screen = 'home';
   private cubeMode: CubeMode = '3x3';
   private playMode: PlayMode = 'daily';
 
   private daily: DailyView | null = null;
+  private homeDailyCache = new Map<CubeMode, DailyView>();
   private moves: string[] = [];
   private undoStack: string[] = [];
   private undoCount = 0;
+  private pendingUndoSounds = 0;
   private serverOffsetMs = 0;
   private elapsedMs = 0;
   private resumedAt = 0;
@@ -51,6 +80,9 @@ class App {
   private submitting = false;
   private timerRaf = 0;
   private toastTimer = 0;
+  private faceBannerTimer = 0;
+  private victoryTimer = 0;
+  private sessionGen = 0;
   private guardPushed = false;
 
   // Estado do modo treino
@@ -62,18 +94,105 @@ class App {
     this.input = new InputController(canvas, this.engine);
 
     this.input.onMove = (move) => this.applyPlayerMove(move);
+    this.engine.onTurnStart = (move) => this.onTurnStart(move);
+    this.engine.onFaceCompleted = (ev) => this.onFaceCompleted(ev);
     this.engine.onIdle = () => this.onCubeIdle();
 
-    this.pauseBtn.addEventListener('click', () => void this.pauseGame());
+    // Sound toggle buttons (home + game)
+    const soundBtns = [
+      $<HTMLButtonElement>('btn-sound-home'),
+      $<HTMLButtonElement>('btn-sound-game'),
+    ];
+    for (const btn of soundBtns) {
+      btn.addEventListener('click', () => {
+        toggleMute();
+        haptic('select');
+      });
+    }
+    onMuteChange((muted) => {
+      for (const btn of soundBtns) {
+        btn.setAttribute('aria-pressed', muted ? 'true' : 'false');
+        btn.setAttribute('aria-label', muted ? 'Ativar sons' : 'Silenciar sons');
+        btn.title = muted ? 'Som desligado' : 'Som ligado';
+      }
+    });
+
+    // Home screen controls
+    $('home-play-daily').addEventListener('click', () => this.selectHomePlayMode('daily'));
+    $('home-play-training').addEventListener('click', () => this.selectHomePlayMode('training'));
+    $('home-size-3x3').addEventListener('click', () => this.selectHomeCubeMode('3x3'));
+    $('home-size-2x2').addEventListener('click', () => this.selectHomeCubeMode('2x2'));
+    $('btn-home-play').addEventListener('click', () => {
+      playSound('uiClick');
+      haptic('select');
+      void this.enterGame();
+    });
+    $('btn-home-board').addEventListener('click', () => {
+      playSound('uiClick');
+      this.board.open(undefined, this.cubeMode);
+    });
+
+    // Info / guide sheet
+    $('btn-info').addEventListener('click', () => {
+      playSound('uiClick');
+      this.openInfoSheet();
+    });
+    $('btn-info-close').addEventListener('click', () => {
+      playSound('uiBack');
+      this.closeInfoSheet();
+    });
+    this.infoOverlay.addEventListener('click', (e) => {
+      if (e.target === this.infoOverlay) {
+        playSound('uiBack');
+        this.closeInfoSheet();
+      }
+    });
+
+    // Game HUD & toolbar controls
+    $('btn-home').addEventListener('click', () => {
+      playSound('uiBack');
+      this.goHome();
+    });
+    this.pauseBtn.addEventListener('click', () => {
+      playSound('uiClick');
+      void this.pauseGame();
+    });
     this.undoBtn.addEventListener('click', () => this.undo());
-    this.scrambleBtn.addEventListener('click', () => this.startTraining());
-    $('btn-camera').addEventListener('click', () => this.engine.resetCamera());
-    $('btn-board').addEventListener('click', () => this.board.open(undefined, this.cubeMode));
+    this.scrambleBtn.addEventListener('click', () => {
+      playSound('cubeScramble', { cubeSize: modeToSize(this.cubeMode) });
+      this.startTraining(false);
+    });
+    $('btn-camera').addEventListener('click', () => {
+      playSound('cubeCamera');
+      haptic('select');
+      this.engine.resetCamera();
+    });
+    $('btn-board').addEventListener('click', () => {
+      playSound('uiClick');
+      this.board.open(undefined, this.cubeMode);
+    });
 
     $('play-daily').addEventListener('click', () => void this.setPlayMode('daily'));
     $('play-training').addEventListener('click', () => void this.setPlayMode('training'));
     $('size-3x3').addEventListener('click', () => void this.setCubeMode('3x3'));
     $('size-2x2').addEventListener('click', () => void this.setCubeMode('2x2'));
+
+    this.overlayMenu.addEventListener('click', () => {
+      playSound('uiBack');
+      this.goHome();
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (this.infoOverlay.dataset.open === 'true') {
+          playSound('uiBack');
+          this.closeInfoSheet();
+        } else if (this.board.isOpen) {
+          playSound('uiBack');
+          this.board.close();
+        }
+      }
+    });
 
     window.setInterval(() => void this.syncIfDirty(), SYNC_INTERVAL_MS);
     document.addEventListener('visibilitychange', () => {
@@ -94,10 +213,12 @@ class App {
     });
 
     refreshIcons();
+    this.syncModeUI();
   }
 
   private isPlayingDaily(): boolean {
     return (
+      this.screen === 'game' &&
       this.playMode === 'daily' &&
       Boolean(this.daily && this.daily.attempt && !this.solved && !this.paused && !this.submitting)
     );
@@ -105,23 +226,187 @@ class App {
 
   async boot(): Promise<void> {
     initTelegram();
+    initSound();
+    this.showHomeScreen(true);
+    void this.refreshHomeDailySummary();
+  }
+
+  // ---------- Navegação Home <-> Jogo ----------
+
+  private showHomeScreen(initial = false): void {
+    this.sessionGen++;
+    window.clearTimeout(this.victoryTimer);
+    this.stopTimer();
+    this.hideOverlay();
+    this.hideFaceBanner();
+    setClosingConfirmation(false);
+
+    this.screen = 'home';
+    this.appEl.dataset.screen = 'home';
+    this.input.enabled = false;
+    this.paused = false;
+    this.solved = false;
+
+    this.engine.reset();
+    this.engine.setShowcaseMode(true);
+    if (!initial) this.engine.pulsePop(0.92);
+    this.syncModeUI();
+    this.renderHomeDailyPill();
+  }
+
+  private goHome(): void {
+    if (this.isPlayingDaily()) {
+      this.pauseOnExit();
+    }
+    this.showHomeScreen(false);
+    void this.refreshHomeDailySummary();
+  }
+
+  private async enterGame(): Promise<void> {
+    this.sessionGen++;
+    window.clearTimeout(this.victoryTimer);
+    this.closeInfoSheet();
+    this.screen = 'game';
+    this.appEl.dataset.screen = 'game';
+    this.engine.setShowcaseMode(false);
+    this.syncModeUI();
+
     if (this.playMode === 'training') {
-      this.startTraining();
+      this.startTraining(true);
+    } else {
+      await this.loadDailyMode();
+    }
+  }
+
+  private selectHomePlayMode(mode: PlayMode): void {
+    if (this.playMode === mode) return;
+    playSound('uiToggle');
+    haptic('select');
+    this.playMode = mode;
+    this.syncModeUI();
+    this.renderHomeDailyPill();
+    if (mode === 'daily') {
+      void this.refreshHomeDailySummary();
+    }
+  }
+
+  private selectHomeCubeMode(mode: CubeMode): void {
+    if (this.cubeMode === mode) return;
+    playSound('uiToggle');
+    haptic('select');
+    this.cubeMode = mode;
+    this.engine.setSize(modeToSize(mode));
+    this.syncModeUI();
+    this.renderHomeDailyPill();
+    if (this.playMode === 'daily') {
+      void this.refreshHomeDailySummary();
+    }
+  }
+
+  private syncModeUI(): void {
+    // Home selectors
+    $('home-play-daily').setAttribute('aria-pressed', this.playMode === 'daily' ? 'true' : 'false');
+    $('home-play-training').setAttribute('aria-pressed', this.playMode === 'training' ? 'true' : 'false');
+    $('home-size-3x3').setAttribute('aria-pressed', this.cubeMode === '3x3' ? 'true' : 'false');
+    $('home-size-2x2').setAttribute('aria-pressed', this.cubeMode === '2x2' ? 'true' : 'false');
+    this.homeModeDesc.textContent = MODE_DESCRIPTIONS[this.playMode];
+
+    // Game HUD selectors
+    const playDailyBtn = $('play-daily');
+    const playTrainingBtn = $('play-training');
+    const size3Btn = $('size-3x3');
+    const size2Btn = $('size-2x2');
+    playDailyBtn.classList.toggle('active', this.playMode === 'daily');
+    playDailyBtn.setAttribute('aria-pressed', this.playMode === 'daily' ? 'true' : 'false');
+    playTrainingBtn.classList.toggle('active', this.playMode === 'training');
+    playTrainingBtn.setAttribute('aria-pressed', this.playMode === 'training' ? 'true' : 'false');
+    size3Btn.classList.toggle('active', this.cubeMode === '3x3');
+    size3Btn.setAttribute('aria-pressed', this.cubeMode === '3x3' ? 'true' : 'false');
+    size2Btn.classList.toggle('active', this.cubeMode === '2x2');
+    size2Btn.setAttribute('aria-pressed', this.cubeMode === '2x2' ? 'true' : 'false');
+    this.scrambleBtn.classList.toggle('hidden', this.playMode !== 'training');
+
+    this.updateHomePlayButton();
+  }
+
+  private updateHomePlayButton(): void {
+    if (this.playMode === 'training') {
+      this.homePlayLabel.textContent = `Iniciar Treino ${this.cubeMode}`;
       return;
     }
-    await this.loadDailyMode();
+    const cached = this.homeDailyCache.get(this.cubeMode);
+    if (cached?.attempt?.solved) {
+      this.homePlayLabel.textContent = `Ver Resultado ${this.cubeMode}`;
+    } else if (cached?.attempt) {
+      this.homePlayLabel.textContent = `Continuar Desafio ${this.cubeMode}`;
+    } else {
+      this.homePlayLabel.textContent = `Jogar Desafio ${this.cubeMode}`;
+    }
   }
+
+  private async refreshHomeDailySummary(): Promise<void> {
+    const mode = this.cubeMode;
+    try {
+      const view = await api.daily(mode);
+      this.homeDailyCache.set(mode, view);
+      if (this.screen === 'home' && this.cubeMode === mode) {
+        this.updateHomePlayButton();
+        this.renderHomeDailyPill();
+      }
+    } catch {
+      // Sem backend / auth local — mantém home limpa sem erro intrusivo
+      if (this.screen === 'home' && this.cubeMode === mode) {
+        this.renderHomeDailyPill();
+      }
+    }
+  }
+
+  private renderHomeDailyPill(): void {
+    if (this.playMode !== 'daily') {
+      this.homeDailyPill.dataset.visible = 'false';
+      return;
+    }
+    const view = this.homeDailyCache.get(this.cubeMode);
+    if (!view) {
+      this.homeDailyPill.dataset.visible = 'false';
+      return;
+    }
+
+    const resetIn = formatCountdown(view.ends_at - view.server_now);
+    if (view.attempt?.solved) {
+      const t = formatTime(view.attempt.solve_time_ms ?? 0);
+      const rank = view.daily_rank > 0 ? ` · #${view.daily_rank} hoje` : '';
+      this.homeDailyText.textContent = `Resolvido em ${t}${rank} · novo em ${resetIn}`;
+    } else if (view.attempt) {
+      this.homeDailyText.textContent = `Em andamento (${formatTime(view.attempt.elapsed_ms)}) · ${view.attempt.moves.length} mov.`;
+    } else {
+      this.homeDailyText.textContent = `${view.solved_count}/${view.players} resolveram hoje · reset em ${resetIn}`;
+    }
+    this.homeDailyPill.dataset.visible = 'true';
+  }
+
+  private openInfoSheet(): void {
+    this.infoOverlay.dataset.open = 'true';
+    this.infoOverlay.setAttribute('aria-hidden', 'false');
+  }
+
+  private closeInfoSheet(): void {
+    this.infoOverlay.dataset.open = 'false';
+    this.infoOverlay.setAttribute('aria-hidden', 'true');
+  }
+
+  // ---------- Troca de modo dentro da partida ----------
 
   private async setPlayMode(mode: PlayMode): Promise<void> {
     if (this.playMode === mode) return;
+    playSound('uiToggle');
+    haptic('select');
     if (this.isPlayingDaily()) this.pauseOnExit();
     this.playMode = mode;
-    $('play-daily').classList.toggle('active', mode === 'daily');
-    $('play-training').classList.toggle('active', mode === 'training');
-    this.scrambleBtn.classList.toggle('hidden', mode !== 'training');
+    this.syncModeUI();
 
     if (mode === 'training') {
-      this.startTraining();
+      this.startTraining(true);
     } else {
       await this.loadDailyMode();
     }
@@ -129,14 +414,15 @@ class App {
 
   private async setCubeMode(mode: CubeMode): Promise<void> {
     if (this.cubeMode === mode) return;
+    playSound('uiToggle');
+    haptic('select');
     if (this.isPlayingDaily()) this.pauseOnExit();
     this.cubeMode = mode;
-    $('size-3x3').classList.toggle('active', mode === '3x3');
-    $('size-2x2').classList.toggle('active', mode === '2x2');
+    this.syncModeUI();
 
     this.engine.setSize(modeToSize(mode));
     if (this.playMode === 'training') {
-      this.startTraining();
+      this.startTraining(true);
     } else {
       await this.loadDailyMode();
     }
@@ -144,9 +430,12 @@ class App {
 
   // ---------- Modo Treino ----------
 
-  private startTraining(): void {
+  private startTraining(playScrambleSound = true): void {
+    this.sessionGen++;
+    window.clearTimeout(this.victoryTimer);
     this.stopTimer();
     this.hideOverlay();
+    this.hideFaceBanner();
     setClosingConfirmation(false);
 
     const size = modeToSize(this.cubeMode);
@@ -154,6 +443,7 @@ class App {
     this.moves = [];
     this.undoStack = [];
     this.undoCount = 0;
+    this.pendingUndoSounds = 0;
     this.solved = false;
     this.paused = false;
     this.dirty = false;
@@ -162,6 +452,10 @@ class App {
 
     this.engine.reset();
     this.engine.applyInstant(scramble);
+    this.engine.pulsePop(0.88);
+    if (playScrambleSound) {
+      playSound('cubeScramble', { cubeSize: size });
+    }
     this.input.enabled = true;
 
     this.dayLabelEl.textContent = `Treino ${this.cubeMode}`;
@@ -174,28 +468,48 @@ class App {
 
   private async loadDailyMode(): Promise<void> {
     const targetMode = this.cubeMode;
+    const gen = ++this.sessionGen;
+    window.clearTimeout(this.victoryTimer);
     this.stopTimer();
+    this.hideFaceBanner();
     this.input.enabled = false;
     this.dayLabelEl.textContent = `Desafio ${targetMode}`;
     this.statusEl.textContent = 'Carregando…';
     try {
       const view = await api.daily(targetMode);
-      if (this.playMode !== 'daily' || this.cubeMode !== targetMode) return;
+      if (this.screen !== 'game' || this.playMode !== 'daily' || this.cubeMode !== targetMode || gen !== this.sessionGen) {
+        return;
+      }
+      this.homeDailyCache.set(targetMode, view);
       this.loadDaily(view);
     } catch (e) {
-      if (this.playMode !== 'daily' || this.cubeMode !== targetMode) return;
-      const msg = e instanceof ApiError && e.status === 401
-        ? 'Abra este jogo pelo bot do Telegram (ou use ?dev=1 em modo DEV).'
-        : (e as Error).message;
-      this.showOverlay('Não foi possível conectar', msg, [], 'Tentar novamente', () => {
-        this.hideOverlay();
-        void this.loadDailyMode();
-      });
+      if (this.screen !== 'game' || this.playMode !== 'daily' || this.cubeMode !== targetMode || gen !== this.sessionGen) {
+        return;
+      }
+      playSound('uiError');
+      const msg =
+        e instanceof ApiError && e.status === 401
+          ? 'Abra este jogo pelo bot do Telegram (ou use ?dev=1 em modo DEV).'
+          : (e as Error).message;
+      this.showOverlay(
+        'Não foi possível conectar',
+        msg,
+        [],
+        'Tentar novamente',
+        () => {
+          this.hideOverlay();
+          void this.loadDailyMode();
+        },
+        'Jogar modo Treino',
+        () => void this.setPlayMode('training'),
+        true,
+      );
     }
   }
 
   private loadDaily(view: DailyView): void {
     this.daily = view;
+    this.homeDailyCache.set(view.mode, view);
     this.serverOffsetMs = view.server_now - Date.now();
     this.dayLabelEl.textContent = `${view.mode} • ${formatDate(view.date)}`;
     this.statusEl.textContent = `${view.solved_count}/${view.players} resolveram`;
@@ -208,6 +522,7 @@ class App {
       this.moves = [];
       this.undoStack = [];
       this.undoCount = 0;
+      this.pendingUndoSounds = 0;
       this.timerEl.textContent = formatTime(0);
       this.updateHud();
       const resetIn = formatCountdown(view.ends_at - view.server_now);
@@ -227,6 +542,7 @@ class App {
         () => void this.startChallenge(),
         'Ver ranking',
         () => this.board.open(undefined, this.cubeMode),
+        true,
       );
       return;
     }
@@ -238,9 +554,11 @@ class App {
     this.overlayAction.disabled = true;
     try {
       const view = await api.start(this.cubeMode);
+      playSound('cubeScramble', { cubeSize: modeToSize(this.cubeMode) });
       this.hideOverlay();
       this.loadDaily(view);
     } catch (e) {
+      playSound('uiError');
       this.toast((e as Error).message);
     } finally {
       this.overlayAction.disabled = false;
@@ -252,6 +570,7 @@ class App {
     this.moves = [...attempt.moves];
     this.undoStack = [...attempt.moves];
     this.undoCount = attempt.undo_count ?? 0;
+    this.pendingUndoSounds = 0;
     this.elapsedMs = attempt.elapsed_ms;
     this.resumedAt = attempt.resumed_at;
     this.paused = attempt.paused;
@@ -261,6 +580,7 @@ class App {
     this.engine.reset();
     if (view.scramble) this.engine.applyInstant(view.scramble);
     if (this.moves.length > 0) this.engine.applyInstant(this.moves);
+    this.engine.pulsePop(0.9);
 
     this.updateHud();
 
@@ -343,7 +663,8 @@ class App {
       'Continuar',
       () => (isDaily ? void this.resumeChallenge() : this.resumeTraining()),
       'Reiniciar do zero',
-      () => (isDaily ? void this.resetChallenge() : this.startTraining()),
+      () => (isDaily ? void this.resetChallenge() : this.startTraining(true)),
+      true,
     );
   }
 
@@ -354,6 +675,7 @@ class App {
       const view = await api.resume(this.daily.date, this.cubeMode);
       this.loadDaily(view);
     } catch (e) {
+      playSound('uiError');
       this.toast((e as Error).message);
     } finally {
       this.overlayAction.disabled = false;
@@ -365,8 +687,10 @@ class App {
     this.overlaySecondary.disabled = true;
     try {
       const view = await api.reset(this.daily.date, this.cubeMode);
+      playSound('cubeScramble', { cubeSize: modeToSize(this.cubeMode) });
       this.loadDaily(view);
     } catch (e) {
+      playSound('uiError');
       this.toast((e as Error).message);
     } finally {
       this.overlaySecondary.disabled = false;
@@ -396,12 +720,54 @@ class App {
       ],
       'Continuar jogando',
       () => void this.resumeChallenge(),
-      'Sair mesmo assim',
-      () => {
-        this.hideOverlay();
-        history.back();
-      },
+      'Voltar ao menu',
+      () => this.goHome(),
     );
+  }
+
+  // ---------- Jogadas, Sons e Efeitos ----------
+
+  private onTurnStart(move: string): void {
+    const cubeSize = modeToSize(this.cubeMode);
+    if (this.pendingUndoSounds > 0) {
+      this.pendingUndoSounds--;
+      playSound('cubeUndo', { cubeSize });
+      return;
+    }
+    playSound('cubeTurn', {
+      cubeSize,
+      isDouble: move.endsWith('2'),
+      isWide: /^[udrlfb]/.test(move),
+    });
+  }
+
+  private onFaceCompleted(ev: FaceCompletedEvent): void {
+    if (this.screen !== 'game' || this.solved) return;
+    playSound('faceComplete', { level: ev.completedCount });
+    haptic('face');
+    this.showFaceBanner(ev);
+  }
+
+  private showFaceBanner(ev: FaceCompletedEvent): void {
+    this.faceBanner.style.setProperty('--face-color', ev.cssColor);
+    this.faceBannerText.textContent = `Face ${ev.faceName} completa!`;
+    this.faceBannerCount.textContent = `${ev.completedCount}/6`;
+    this.faceBanner.dataset.visible = 'true';
+    window.clearTimeout(this.faceBannerTimer);
+    this.faceBannerTimer = window.setTimeout(() => {
+      this.faceBanner.dataset.visible = 'false';
+    }, 1850);
+  }
+
+  private hideFaceBanner(): void {
+    window.clearTimeout(this.faceBannerTimer);
+    this.faceBanner.dataset.visible = 'false';
+  }
+
+  private bumpMovesCounter(): void {
+    this.movesEl.classList.remove('bump');
+    void this.movesEl.offsetWidth;
+    this.movesEl.classList.add('bump');
   }
 
   private applyPlayerMove(move: string): void {
@@ -417,6 +783,7 @@ class App {
     this.engine.enqueue(move);
     haptic('move');
     this.updateHud();
+    this.bumpMovesCounter();
   }
 
   private undo(): void {
@@ -425,14 +792,16 @@ class App {
     const inv = inverseMove(last);
     this.moves.push(inv);
     this.undoCount += 1;
+    this.pendingUndoSounds += 1;
     if (this.playMode === 'daily') this.dirty = true;
     this.engine.enqueue(inv);
     haptic('move');
     this.updateHud();
+    this.bumpMovesCounter();
   }
 
   private onCubeIdle(): void {
-    if (!this.input.enabled || this.solved || this.submitting) return;
+    if (this.screen !== 'game' || !this.input.enabled || this.solved || this.submitting) return;
     if (!this.engine.isSolved()) return;
 
     if (this.playMode === 'training') {
@@ -443,46 +812,65 @@ class App {
   }
 
   private finishTraining(): void {
+    const gen = this.sessionGen;
     this.solved = true;
     this.input.enabled = false;
     this.stopTimer();
-    const totalMs = this.elapsedMs + (this.trainingStartedAt > 0 ? Math.round(performance.now() - this.trainingStartedAt) : 0);
+    this.hideFaceBanner();
+    const totalMs =
+      this.elapsedMs + (this.trainingStartedAt > 0 ? Math.round(performance.now() - this.trainingStartedAt) : 0);
     this.timerEl.textContent = formatTime(totalMs);
-    this.statusEl.textContent = 'Treino concluído';
+    this.statusEl.textContent = 'Treino concluído!';
     this.updateHud();
+    playSound('cubeSolved');
     haptic('success');
-    this.showOverlay(
-      `Treino ${this.cubeMode} concluído!`,
-      'Ótima resolução! Você pode embaralhar novamente para continuar praticando.',
-      [
-        { label: 'Tempo', value: formatTime(totalMs) },
-        { label: 'Movimentos', value: String(this.moves.length) },
-      ],
-      'Novo embaralhamento',
-      () => this.startTraining(),
-      'Ver cubo',
-      () => this.hideOverlay(),
-    );
+
+    this.victoryTimer = window.setTimeout(() => {
+      if (gen !== this.sessionGen || this.screen !== 'game') return;
+      this.showOverlay(
+        `Treino ${this.cubeMode} concluído!`,
+        'Ótima resolução! Você pode embaralhar novamente para continuar praticando.',
+        [
+          { label: 'Tempo', value: formatTime(totalMs) },
+          { label: 'Movimentos', value: String(this.moves.length) },
+        ],
+        'Novo embaralhamento',
+        () => this.startTraining(true),
+        'Ver cubo',
+        () => this.hideOverlay(),
+        true,
+      );
+    }, VICTORY_OVERLAY_DELAY_MS);
   }
 
   private async submitSolution(): Promise<void> {
     if (!this.daily || this.submitting) return;
+    const gen = this.sessionGen;
     this.submitting = true;
     this.input.enabled = false;
     this.stopTimer();
+    this.hideFaceBanner();
+    playSound('cubeSolved');
+    haptic('success');
+
     try {
-      const res = await api.submit(this.daily.date, this.cubeMode, this.moves, this.undoCount);
+      const [res] = await Promise.all([
+        api.submit(this.daily.date, this.cubeMode, this.moves, this.undoCount),
+        delay(VICTORY_OVERLAY_DELAY_MS),
+      ]);
+      if (gen !== this.sessionGen) return;
       this.solved = true;
       this.dirty = false;
       this.undoCount = res.undo_count ?? this.undoCount;
       setClosingConfirmation(false);
       this.timerEl.textContent = formatTime(res.solve_time_ms);
       this.updateHud();
-      haptic('success');
       this.showSolvedOverlay(res.solve_time_ms, res.move_count, res.daily_rank, this.undoCount);
     } catch (e) {
+      if (gen !== this.sessionGen) return;
       this.input.enabled = true;
       this.startTimer();
+      playSound('uiError');
       haptic('error');
       this.toast((e as Error).message);
     } finally {
@@ -513,11 +901,14 @@ class App {
       },
       'Ver cubo',
       () => this.hideOverlay(),
+      true,
     );
   }
 
   private async syncIfDirty(): Promise<void> {
-    if (this.playMode !== 'daily' || !this.dirty || !this.daily || this.solved || this.submitting) return;
+    if (this.screen !== 'game' || this.playMode !== 'daily' || !this.dirty || !this.daily || this.solved || this.submitting) {
+      return;
+    }
     this.dirty = false;
     try {
       await api.sync(this.daily.date, this.cubeMode, this.moves, this.undoCount);
@@ -558,7 +949,7 @@ class App {
   private startTrainingTimer(): void {
     this.stopTimer();
     const tick = () => {
-      if (this.solved || this.paused || this.playMode !== 'training') return;
+      if (this.solved || this.paused || this.playMode !== 'training' || this.screen !== 'game') return;
       this.timerEl.textContent = formatTime(this.elapsedMs + (performance.now() - this.trainingStartedAt));
       this.timerRaf = requestAnimationFrame(tick);
     };
@@ -568,7 +959,7 @@ class App {
   private startTimer(): void {
     this.stopTimer();
     const tick = () => {
-      if (this.solved || this.paused || this.playMode !== 'daily') return;
+      if (this.solved || this.paused || this.playMode !== 'daily' || this.screen !== 'game') return;
       const active = this.resumedAt > 0 ? Math.max(0, Date.now() + this.serverOffsetMs - this.resumedAt) : 0;
       this.timerEl.textContent = formatTime(this.elapsedMs + active);
       this.timerRaf = requestAnimationFrame(tick);
@@ -591,6 +982,7 @@ class App {
     onAction: () => void,
     secondaryLabel?: string,
     onSecondary?: () => void,
+    showMenuBtn = false,
   ): void {
     this.overlayTitle.textContent = title;
     this.overlayText.textContent = text;
@@ -599,26 +991,37 @@ class App {
       .join('');
     this.overlayStats.classList.toggle('hidden', stats.length === 0);
     this.overlayAction.textContent = actionLabel;
-    this.overlayAction.onclick = onAction;
+    this.overlayAction.onclick = () => {
+      playSound('uiClick');
+      onAction();
+    };
     if (secondaryLabel && onSecondary) {
       this.overlaySecondary.textContent = secondaryLabel;
-      this.overlaySecondary.onclick = onSecondary;
+      this.overlaySecondary.onclick = () => {
+        playSound('uiClick');
+        onSecondary();
+      };
       this.overlaySecondary.classList.remove('hidden');
     } else {
       this.overlaySecondary.classList.add('hidden');
     }
-    this.overlay.classList.remove('hidden');
+    this.overlayMenu.classList.toggle('hidden', !showMenuBtn);
+    this.overlay.dataset.open = 'true';
+    this.overlay.setAttribute('aria-hidden', 'false');
   }
 
   private hideOverlay(): void {
-    this.overlay.classList.add('hidden');
+    this.overlay.dataset.open = 'false';
+    this.overlay.setAttribute('aria-hidden', 'true');
   }
 
   private toast(msg: string): void {
     this.toastEl.textContent = msg;
-    this.toastEl.classList.remove('hidden');
+    this.toastEl.dataset.visible = 'true';
     window.clearTimeout(this.toastTimer);
-    this.toastTimer = window.setTimeout(() => this.toastEl.classList.add('hidden'), 3200);
+    this.toastTimer = window.setTimeout(() => {
+      this.toastEl.dataset.visible = 'false';
+    }, 3200);
   }
 }
 

@@ -47,10 +47,12 @@ export function initTelegram(): void {
   }
 }
 
-export function haptic(kind: 'move' | 'success' | 'error'): void {
+export function haptic(kind: 'move' | 'face' | 'success' | 'error' | 'select'): void {
   const h = tg?.HapticFeedback;
   if (!h || !tg?.isVersionAtLeast('6.1')) return;
   if (kind === 'move') h.impactOccurred('light');
+  else if (kind === 'face') h.impactOccurred('medium');
+  else if (kind === 'select') h.selectionChanged();
   else h.notificationOccurred(kind);
 }
 

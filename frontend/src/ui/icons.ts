@@ -1,6 +1,8 @@
 import {
   Calendar,
   Dumbbell,
+  Home,
+  Info,
   Pause,
   Play,
   RefreshCw,
@@ -9,6 +11,8 @@ import {
   Sparkles,
   Trophy,
   Undo2,
+  Volume2,
+  VolumeX,
   X,
   Zap,
   createIcons,
@@ -17,6 +21,8 @@ import {
 const ICONS = {
   Calendar,
   Dumbbell,
+  Home,
+  Info,
   Pause,
   Play,
   RefreshCw,
@@ -25,6 +31,8 @@ const ICONS = {
   Sparkles,
   Trophy,
   Undo2,
+  Volume2,
+  VolumeX,
   X,
   Zap,
 };

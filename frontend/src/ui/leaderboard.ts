@@ -1,4 +1,5 @@
 import { api, devUserId, type Leaderboard } from '../api';
+import { playSound } from '../audio/sound';
 import type { CubeMode } from '../cube/notation';
 import { myUserId } from '../telegram';
 import { $, escapeHtml, formatTime } from './format';
@@ -15,9 +16,14 @@ export class LeaderboardView {
   private me = myUserId() ?? devUserId;
 
   constructor() {
-    $('board-close').addEventListener('click', () => this.close());
+    $('board-close').addEventListener('click', () => {
+      playSound('uiBack');
+      this.close();
+    });
     this.drawer.querySelectorAll<HTMLButtonElement>('.tab').forEach((btn) =>
       btn.addEventListener('click', () => {
+        if (this.tab === btn.dataset.tab) return;
+        playSound('uiToggle');
         this.tab = btn.dataset.tab as Tab;
         this.drawer.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b === btn));
         void this.load();
@@ -25,6 +31,8 @@ export class LeaderboardView {
     );
     this.drawer.querySelectorAll<HTMLButtonElement>('.board-mode').forEach((btn) =>
       btn.addEventListener('click', () => {
+        if (this.mode === btn.dataset.mode) return;
+        playSound('uiToggle');
         this.mode = btn.dataset.mode as CubeMode;
         this.syncModePills();
         void this.load();
@@ -33,7 +41,7 @@ export class LeaderboardView {
   }
 
   get isOpen(): boolean {
-    return !this.drawer.classList.contains('hidden');
+    return this.drawer.dataset.open === 'true';
   }
 
   private syncModePills(): void {
@@ -51,13 +59,13 @@ export class LeaderboardView {
       this.mode = mode;
       this.syncModePills();
     }
-    this.drawer.classList.remove('hidden');
+    this.drawer.dataset.open = 'true';
     this.drawer.setAttribute('aria-hidden', 'false');
     void this.load();
   }
 
   close(): void {
-    this.drawer.classList.add('hidden');
+    this.drawer.dataset.open = 'false';
     this.drawer.setAttribute('aria-hidden', 'true');
   }
 
@@ -83,12 +91,13 @@ export class LeaderboardView {
     } else {
       const medal = (r: number) => (r === 1 ? '🥇' : r === 2 ? '🥈' : r === 3 ? '🥉' : `${r}`);
       this.list.innerHTML = board.entries
-        .map((e) => {
+        .map((e, idx) => {
           const value =
             tab === 'daily'
               ? `<span class="mono">${formatTime(e.solve_time_ms ?? 0)}</span><small>${e.move_count} mov.</small>`
               : `<span class="mono">${(e.points ?? 0).toLocaleString('pt-BR')}</span><small>${e.solved_count ?? 0} resolvidos</small>`;
-          return `<li class="${e.user_id === this.me ? 'me' : ''}">
+          const delay = Math.min(idx * 28, 280);
+          return `<li class="${e.user_id === this.me ? 'me' : ''}" style="--row-delay: ${delay}ms">
             <span class="rank">${medal(e.rank)}</span>
             <span class="name">${escapeHtml(e.name)}</span>
             <span class="value">${value}</span>
