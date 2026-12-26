@@ -6,82 +6,194 @@
       name="viewport"
       content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
     />
-    <title>Cubo Diário</title>
+    <title>Magikube</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=JetBrains+Mono:wght@600;700;800&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=JetBrains+Mono:wght@600;700;800&display=swap"
       rel="stylesheet"
     />
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
   </head>
   <body>
-    <div id="app">
+    <div id="app" data-screen="home">
       <div class="retro-grid" aria-hidden="true"></div>
       <div class="ambient-glow" aria-hidden="true"></div>
       <canvas id="scene"></canvas>
 
-      <header class="hud">
-        <div class="hud-top">
-          <div class="hud-metric hud-metric-time">
-            <span class="hud-label">Tempo</span>
-            <span id="timer" class="hud-value mono">0:00.0</span>
+      <!-- Página inicial / Menu (inspirada no lobby do damas-tma) -->
+      <section id="home-screen" class="home-screen" aria-label="Menu inicial">
+        <header class="home-header">
+          <div class="brand-lockup">
+            <h1 class="brand">Magikube</h1>
+            <p class="brand-sub">Mini Game</p>
           </div>
+          <button
+            type="button"
+            id="btn-sound-home"
+            class="sound-btn"
+            aria-label="Silenciar sons"
+            aria-pressed="false"
+            title="Som ligado"
+          >
+            <i class="sound-icon-on" data-lucide="volume-2"></i>
+            <i class="sound-icon-off" data-lucide="volume-x"></i>
+          </button>
+        </header>
 
-          <div class="hud-center">
-            <span class="hud-label" id="day-label">Desafio diário</span>
-            <span class="hud-value small" id="status-line">Carregando…</span>
-          </div>
-
-          <div class="hud-metric hud-right hud-metric-moves">
-            <span class="hud-label">Movimentos</span>
-            <span id="moves" class="hud-value mono">0</span>
-          </div>
+        <!-- Espaço transparente para o cubo 3D interativo em destaque -->
+        <div class="home-hero-stage" aria-hidden="true">
+          <span class="hero-hint">Arraste para girar o cubo</span>
         </div>
 
-        <div class="mode-bar">
-          <div class="segmented" role="group" aria-label="Tipo de jogo">
-            <button id="play-daily" class="seg-btn active" data-play="daily">
-              <i data-lucide="calendar"></i>
-              <span>Diário</span>
-            </button>
-            <button id="play-training" class="seg-btn" data-play="training">
-              <i data-lucide="dumbbell"></i>
-              <span>Treino</span>
+        <div class="home-panel">
+          <div class="lobby-heading-row">
+            <h2 class="lobby-title">Nova partida</h2>
+            <button
+              type="button"
+              id="btn-info"
+              class="info-btn mono"
+              aria-label="Como jogar e regras"
+              title="Como jogar e regras"
+            >
+              i
             </button>
           </div>
 
-          <div class="segmented segmented-size" role="group" aria-label="Tamanho do cubo">
-            <button id="size-3x3" class="seg-btn active" data-size="3x3">3×3</button>
-            <button id="size-2x2" class="seg-btn" data-size="2x2">2×2</button>
+          <div class="selector-group">
+            <div class="mode-selector" role="group" aria-label="Modo de jogo">
+              <button type="button" id="home-play-daily" class="mode-btn" data-play="daily" aria-pressed="true">
+                <i data-lucide="calendar"></i>
+                <span>Diário</span>
+              </button>
+              <button type="button" id="home-play-training" class="mode-btn" data-play="training" aria-pressed="false">
+                <i data-lucide="dumbbell"></i>
+                <span>Treino</span>
+              </button>
+            </div>
+            <p class="selector-desc" id="home-mode-desc">
+              Mesmo embaralhamento para todos hoje · dispute o melhor tempo e some pontos no ranking geral.
+            </p>
+          </div>
+
+          <div class="rules-row">
+            <span class="rules-label">Tamanho</span>
+            <div class="rules-options" role="group" aria-label="Tamanho do cubo">
+              <button type="button" id="home-size-3x3" class="rules-btn" data-size="3x3" aria-pressed="true">
+                3×3 Clássico
+              </button>
+              <button type="button" id="home-size-2x2" class="rules-btn" data-size="2x2" aria-pressed="false">
+                2×2 Pocket
+              </button>
+            </div>
+          </div>
+
+          <div id="home-daily-pill" class="home-daily-pill" data-visible="false">
+            <span class="daily-pill-dot" aria-hidden="true"></span>
+            <span id="home-daily-text" class="daily-pill-text"></span>
+          </div>
+
+          <div class="lobby-actions">
+            <button type="button" id="btn-home-play" class="primary">
+              <i data-lucide="play"></i>
+              <span id="btn-home-play-label">Jogar Desafio Diário</span>
+            </button>
+            <button type="button" id="btn-home-board" class="secondary">
+              <i data-lucide="trophy"></i>
+              <span>Ranking</span>
+            </button>
           </div>
         </div>
-      </header>
+      </section>
 
-      <nav class="toolbar" aria-label="Controles do jogo">
-        <button id="btn-pause" class="tool tool-pause" disabled aria-label="Pausar">
-          <i data-lucide="pause"></i>
-          <span>Pausar</span>
-        </button>
-        <button id="btn-undo" class="tool tool-undo" disabled aria-label="Desfazer">
-          <i data-lucide="undo-2"></i>
-          <span>Desfazer</span>
-        </button>
-        <button id="btn-scramble" class="tool tool-scramble hidden" aria-label="Novo embaralhamento">
-          <i data-lucide="shuffle"></i>
-          <span>Embaralhar</span>
-        </button>
-        <button id="btn-camera" class="tool tool-camera" aria-label="Centralizar câmera">
-          <i data-lucide="rotate-ccw"></i>
-          <span>Câmera</span>
-        </button>
-        <button id="btn-board" class="tool tool-board" aria-label="Ranking">
-          <i data-lucide="trophy"></i>
-          <span>Ranking</span>
-        </button>
-      </nav>
+      <!-- Interface da partida -->
+      <div id="game-ui" class="game-ui">
+        <header class="hud">
+          <div class="hud-top">
+            <div class="hud-metric hud-metric-time">
+              <span class="hud-label">Tempo</span>
+              <span id="timer" class="hud-value mono">0:00.0</span>
+            </div>
 
-      <section id="overlay" class="overlay hidden">
+            <div class="hud-center">
+              <span class="hud-label" id="day-label">Desafio diário</span>
+              <span class="hud-value small" id="status-line">Carregando…</span>
+            </div>
+
+            <div class="hud-metric hud-right hud-metric-moves">
+              <span class="hud-label">Movimentos</span>
+              <span id="moves" class="hud-value mono">0</span>
+            </div>
+          </div>
+
+          <div class="mode-bar">
+            <button type="button" id="btn-home" class="hud-icon-btn" aria-label="Voltar ao menu" title="Menu inicial">
+              <i data-lucide="home"></i>
+            </button>
+
+            <div class="segmented" role="group" aria-label="Tipo de jogo">
+              <button type="button" id="play-daily" class="seg-btn active" data-play="daily">
+                <i data-lucide="calendar"></i>
+                <span>Diário</span>
+              </button>
+              <button type="button" id="play-training" class="seg-btn" data-play="training">
+                <i data-lucide="dumbbell"></i>
+                <span>Treino</span>
+              </button>
+            </div>
+
+            <div class="segmented segmented-size" role="group" aria-label="Tamanho do cubo">
+              <button type="button" id="size-3x3" class="seg-btn active" data-size="3x3">3×3</button>
+              <button type="button" id="size-2x2" class="seg-btn" data-size="2x2">2×2</button>
+            </div>
+
+            <button
+              type="button"
+              id="btn-sound-game"
+              class="hud-icon-btn sound-btn-inline"
+              aria-label="Silenciar sons"
+              aria-pressed="false"
+              title="Som ligado"
+            >
+              <i class="sound-icon-on" data-lucide="volume-2"></i>
+              <i class="sound-icon-off" data-lucide="volume-x"></i>
+            </button>
+          </div>
+        </header>
+
+        <!-- Aviso flutuante quando uma face é completada -->
+        <div id="face-banner" class="face-banner" role="status" aria-live="polite" data-visible="false">
+          <span id="face-banner-dot" class="face-banner-dot" aria-hidden="true"></span>
+          <span id="face-banner-text" class="face-banner-text"></span>
+          <span id="face-banner-count" class="face-banner-count mono"></span>
+        </div>
+
+        <nav class="toolbar" aria-label="Controles do jogo">
+          <button type="button" id="btn-pause" class="tool tool-pause" disabled aria-label="Pausar">
+            <i data-lucide="pause"></i>
+            <span>Pausar</span>
+          </button>
+          <button type="button" id="btn-undo" class="tool tool-undo" disabled aria-label="Desfazer">
+            <i data-lucide="undo-2"></i>
+            <span>Desfazer</span>
+          </button>
+          <button type="button" id="btn-scramble" class="tool tool-scramble hidden" aria-label="Novo embaralhamento">
+            <i data-lucide="shuffle"></i>
+            <span>Embaralhar</span>
+          </button>
+          <button type="button" id="btn-camera" class="tool tool-camera" aria-label="Centralizar câmera">
+            <i data-lucide="rotate-ccw"></i>
+            <span>Câmera</span>
+          </button>
+          <button type="button" id="btn-board" class="tool tool-board" aria-label="Ranking">
+            <i data-lucide="trophy"></i>
+            <span>Ranking</span>
+          </button>
+        </nav>
+      </div>
+
+      <!-- Overlay de início / pausa / vitória / erro -->
+      <section id="overlay" class="overlay" data-open="false" aria-hidden="true">
         <div class="card">
           <div class="card-badge" id="overlay-badge">
             <i data-lucide="sparkles"></i>
@@ -90,24 +202,83 @@
           <p id="overlay-text"></p>
           <div id="overlay-stats" class="stats"></div>
           <div class="card-actions">
-            <button id="overlay-action" class="primary"></button>
-            <button id="overlay-secondary" class="secondary hidden"></button>
+            <button type="button" id="overlay-action" class="primary"></button>
+            <button type="button" id="overlay-secondary" class="secondary hidden"></button>
+            <button type="button" id="overlay-menu" class="text-btn hidden">Voltar ao menu</button>
           </div>
         </div>
       </section>
 
-      <section id="board" class="drawer hidden" aria-hidden="true">
+      <!-- Guia / Como jogar (bottom sheet estilo damas-tma) -->
+      <section
+        id="info-overlay"
+        class="overlay overlay-sheet"
+        data-open="false"
+        role="dialog"
+        aria-modal="true"
+        aria-hidden="true"
+        aria-labelledby="info-sheet-title"
+      >
+        <div class="info-sheet">
+          <div class="info-sheet-header">
+            <div>
+              <p class="sheet-kicker">Guia &amp; Controles</p>
+              <h3 class="sheet-title" id="info-sheet-title">Como jogar</h3>
+            </div>
+            <button type="button" id="btn-info-close" class="icon-btn" aria-label="Fechar guia">
+              <i data-lucide="x"></i>
+            </button>
+          </div>
+          <div class="info-sheet-body">
+            <section class="info-section">
+              <h4 class="info-section-title">Controles do cubo</h4>
+              <p class="info-text">
+                <strong>Girar camada:</strong> arraste diretamente sobre qualquer peça do cubo na direção desejada.
+              </p>
+              <p class="info-text">
+                <strong>Girar câmera:</strong> arraste fora do cubo para observar todos os lados com inércia suave.
+              </p>
+              <p class="info-text">
+                <strong>Camada dupla (3×3):</strong> arraste com dois dedos sobre duas camadas adjacentes.
+              </p>
+              <p class="info-text">
+                <strong>Teclado:</strong> use <span class="mono">U D R L F B M E S</span> (com <span class="mono">Shift</span> para sentido anti-horário).
+              </p>
+            </section>
+
+            <section class="info-section">
+              <h4 class="info-section-title">Modos de jogo</h4>
+              <p class="info-text">
+                <strong>Desafio Diário:</strong> todos os jogadores recebem o mesmo embaralhamento do dia. Complete o mais rápido possível para liderar o ranking.
+              </p>
+              <p class="info-text">
+                <strong>Treino Livre:</strong> embaralhamentos aleatórios ilimitados no 3×3 ou 2×2 para praticar algoritmos sem pressão.
+              </p>
+            </section>
+
+            <section class="info-section">
+              <h4 class="info-section-title">Pontuação &amp; Efeitos</h4>
+              <p class="info-text">
+                Cada face completada acende com um brilho neon no cubo. No Desafio Diário, usar <strong>Desfazer</strong> aplica penalidade de <strong>-50 pts</strong> por uso no ranking geral.
+              </p>
+            </section>
+          </div>
+        </div>
+      </section>
+
+      <!-- Drawer de ranking -->
+      <section id="board" class="drawer" data-open="false" aria-hidden="true">
         <div class="drawer-header">
           <div class="tabs">
-            <button class="tab active" data-tab="daily">Hoje</button>
-            <button class="tab" data-tab="global">Geral</button>
+            <button type="button" class="tab active" data-tab="daily">Hoje</button>
+            <button type="button" class="tab" data-tab="global">Geral</button>
           </div>
           <div class="board-right">
             <div class="segmented compact">
-              <button class="seg-btn board-mode active" data-mode="3x3">3×3</button>
-              <button class="seg-btn board-mode" data-mode="2x2">2×2</button>
+              <button type="button" class="seg-btn board-mode active" data-mode="3x3">3×3</button>
+              <button type="button" class="seg-btn board-mode" data-mode="2x2">2×2</button>
             </div>
-            <button id="board-close" class="icon-btn" aria-label="Fechar">
+            <button type="button" id="board-close" class="icon-btn" aria-label="Fechar">
               <i data-lucide="x"></i>
             </button>
           </div>
@@ -116,7 +287,7 @@
         <div id="board-footer" class="board-footer"></div>
       </section>
 
-      <div id="toast" class="toast hidden"></div>
+      <div id="toast" class="toast" role="status" aria-live="polite" data-visible="false"></div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
